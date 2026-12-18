@@ -3,269 +3,326 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Hukam YT MP3 Downloader Pro v2.0.0</title>
+    <title>Hukam MP3</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
     <div id="app">
-      <!-- Top Header -->
-      <header class="app-header">
+      <!-- Clean Consumer Top Bar -->
+      <header class="topbar">
         <div class="brand">
-          <div class="brand-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+          <div class="brand-logo" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 18V5l12-2v13"></path>
               <circle cx="6" cy="18" r="3"></circle>
               <circle cx="18" cy="16" r="3"></circle>
             </svg>
           </div>
-          <div class="brand-text">
-            <div class="brand-row">
-              <strong>HUKAM YT MP3</strong>
-              <span class="pill pill-emerald">PRO v2.0.0</span>
-              <span class="pill pill-muted">RUST + TAURI</span>
-            </div>
-            <span class="brand-sub">Multi-Client Fallback Ready · PC → Android VR → iOS → Android → TV</span>
+          <div class="brand-copy">
+            <h1>Hukam MP3</h1>
+            <span>YouTube to MP3 Downloader</span>
           </div>
         </div>
 
-        <div class="header-actions">
-          <span id="hdr-ytdlp-ver" class="ver-badge" title="Active yt-dlp engine version">yt-dlp: checking...</span>
-          <button id="btn-hdr-update" class="btn btn-subtle" title="Update yt-dlp engine (yt-dlp -U)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-              <polyline points="23 4 23 10 17 10"></polyline>
-              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
-            </svg>
-            <span>Update yt-dlp</span>
+        <nav class="nav-pills" role="tablist">
+          <button class="nav-pill active" data-view="download" role="tab">Download</button>
+          <button class="nav-pill" data-view="settings" role="tab">Settings</button>
+        </nav>
+
+        <div class="topbar-right">
+          <button id="btn-status-pill" class="status-chip" title="Open Settings & Engine Updates">
+            <span class="status-dot" id="hdr-dot"></span>
+            <span id="hdr-status-text">Ready</span>
           </button>
-          <button id="btn-open-labs" class="btn btn-subtle">Hukam Labs ↗</button>
         </div>
       </header>
 
-      <!-- Tab Navigation -->
-      <nav class="tab-bar">
-        <button class="tab-btn active" data-tab="downloader">Downloader</button>
-        <button class="tab-btn" data-tab="cookies">Cookies &amp; Fallback</button>
-        <button class="tab-btn" data-tab="logs">Activity Log &amp; Diagnostics</button>
-      </nav>
-
-      <!-- Main Workspace -->
-      <main class="workspace">
-        <!-- TAB 1: DOWNLOADER -->
-        <section id="tab-downloader" class="tab-panel active">
-          <!-- Bulk URLs Card -->
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2>YouTube Links</h2>
-                <p class="hint">Paste single or bulk YouTube URLs (one per line) or import a <code>.txt</code> list.</p>
-              </div>
-              <div class="head-controls">
-                <span id="lbl-link-count" class="count-badge">0 valid links</span>
-                <button id="btn-import-txt" class="btn btn-indigo btn-sm">Import .txt</button>
-                <button id="btn-export-txt" class="btn btn-subtle btn-sm">Export .txt</button>
-                <button id="btn-paste-urls" class="btn btn-subtle btn-sm">Paste</button>
-                <button id="btn-clear-urls" class="btn btn-subtle btn-sm">Clear</button>
-              </div>
+      <!-- Main Content -->
+      <main class="content">
+        <!-- VIEW 1: DOWNLOAD -->
+        <section id="view-download" class="view active">
+          <!-- Gentle Cookie Expiry Banner (hidden unless triggered) -->
+          <div id="cookie-banner" class="notice-banner hidden">
+            <div class="notice-text">
+              <strong>Cookies expired or skipped</strong>
+              <span>Downloaded using automatic mobile fallback. Paste fresh cookies in Settings anytime.</span>
             </div>
-            <textarea
-              id="txt-urls"
-              class="code-textarea"
-              rows="5"
-              placeholder="https://www.youtube.com/watch?v=...&#10;https://youtu.be/...&#10;https://music.youtube.com/watch?v=..."
-              spellcheck="false"
-            ></textarea>
+            <div class="notice-actions">
+              <button id="btn-banner-settings" class="btn btn-soft btn-xs">Update Cookies</button>
+              <button id="btn-banner-close" class="btn btn-ghost btn-xs">Dismiss</button>
+            </div>
           </div>
 
-          <!-- Save Location & Audio Settings Card -->
-          <div class="card">
-            <div class="folder-row">
-              <label for="input-output-dir" class="field-label">Save Folder</label>
-              <input id="input-output-dir" type="text" class="text-input" placeholder="Select output folder..." />
-              <button id="btn-browse-dir" class="btn btn-subtle btn-sm">Browse...</button>
-              <button id="btn-open-dir" class="btn btn-subtle btn-sm">Open Folder</button>
+          <!-- Links Input Card -->
+          <div class="panel input-panel">
+            <div class="panel-top">
+              <div class="panel-title-group">
+                <h2>Add YouTube Links</h2>
+                <span id="lbl-link-count" class="link-pill hidden">0 links</span>
+              </div>
+              <div class="btn-row">
+                <button id="btn-paste-urls" class="btn btn-soft btn-xs">Paste</button>
+                <button id="btn-import-txt" class="btn btn-soft btn-xs">Import .txt</button>
+                <button id="btn-export-txt" class="btn btn-ghost btn-xs hidden">Export .txt</button>
+                <button id="btn-clear-urls" class="btn btn-ghost btn-xs hidden">Clear</button>
+              </div>
             </div>
 
-            <div class="options-row">
-              <div class="inline-select">
-                <label for="sel-bitrate">MP3 Quality</label>
-                <select id="sel-bitrate" class="select-input">
-                  <option value="320">320 kbps</option>
-                  <option value="256">256 kbps</option>
-                  <option value="192">192 kbps</option>
-                  <option value="128">128 kbps</option>
+            <textarea
+              id="txt-urls"
+              class="url-input"
+              rows="4"
+              placeholder="Paste YouTube video, music, or shorts links here (one per line)...&#10;You can also click 'Import .txt' to load a bulk list."
+              spellcheck="false"
+            ></textarea>
+
+            <!-- Compact Consumer Controls Bar -->
+            <div class="controls-bar">
+              <div class="control-group">
+                <span class="control-label">Quality</span>
+                <div class="segmented" id="quality-segmented">
+                  <button type="button" class="seg-btn" data-bitrate="128">128k</button>
+                  <button type="button" class="seg-btn" data-bitrate="192">192k</button>
+                  <button type="button" class="seg-btn" data-bitrate="256">256k</button>
+                  <button type="button" class="seg-btn active" data-bitrate="320">320k Best</button>
+                </div>
+              </div>
+
+              <div class="control-group">
+                <span class="control-label">Save</span>
+                <select id="sel-save-mode" class="clean-select">
+                  <option value="direct">Directly to folder</option>
+                  <option value="ask_before">Ask folder before starting</option>
+                  <option value="stage_after">Download first, then save all</option>
                 </select>
               </div>
 
-              <label class="check-label">
-                <input id="chk-ask-before" type="checkbox" />
-                <span>Ask where to save before starting</span>
-              </label>
+              <div class="control-group folder-group">
+                <button id="btn-browse-dir" class="folder-chip" title="Change save folder">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                  </svg>
+                  <span id="lbl-folder-name">Hukam YT MP3</span>
+                  <span class="chip-action">Change</span>
+                </button>
+                <button id="btn-open-dir" class="icon-btn" title="Open save folder">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                    <polyline points="15 3 21 3 21 9"></polyline>
+                    <line x1="10" y1="14" x2="21" y2="3"></line>
+                  </svg>
+                </button>
+              </div>
+            </div>
 
-              <label class="check-label">
-                <input id="chk-stage-save" type="checkbox" />
-                <span>Download first, then ask where to save all MP3s</span>
-              </label>
-
-              <label class="check-label">
-                <input id="chk-playlists" type="checkbox" />
-                <span>Allow Playlists</span>
-              </label>
+            <!-- Main CTA Row -->
+            <div class="cta-row">
+              <button id="btn-start" class="btn btn-primary btn-cta">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span>Download MP3</span>
+              </button>
+              <button id="btn-stop" class="btn btn-danger btn-cta hidden">Stop Download</button>
             </div>
           </div>
 
-          <!-- Action Buttons -->
-          <div class="action-grid">
-            <button id="btn-start" class="btn btn-emerald btn-lg">Download MP3s</button>
-            <button id="btn-stop" class="btn btn-danger btn-lg" disabled>Stop</button>
-            <button id="btn-retry" class="btn btn-subtle btn-lg" disabled>Retry Failed</button>
-            <button id="btn-save-all" class="btn btn-indigo btn-lg" disabled>Save All MP3s To...</button>
-            <button id="btn-save-zip" class="btn btn-subtle btn-lg" disabled>Save All as ZIP</button>
-          </div>
+          <!-- Queue / Downloads Card -->
+          <div class="panel queue-panel">
+            <div class="panel-top">
+              <div class="panel-title-group">
+                <h2>Downloads</h2>
+                <span id="lbl-overall-stats" class="sub-stat">Ready when you are</span>
+              </div>
+              <div id="post-actions" class="btn-row hidden">
+                <button id="btn-retry" class="btn btn-soft btn-xs hidden">Retry Failed</button>
+                <button id="btn-save-all" class="btn btn-primary btn-xs hidden">Save All to Folder...</button>
+                <button id="btn-save-zip" class="btn btn-soft btn-xs hidden">Save as ZIP</button>
+              </div>
+            </div>
 
-          <!-- Live Queue Card -->
-          <div class="card queue-card">
-            <div class="card-head">
-              <h2>Download Queue</h2>
-              <span id="lbl-overall-stats" class="mono-muted">Ready — paste links or import a .txt file to begin</span>
+            <div id="overall-progress-wrap" class="overall-track hidden">
+              <div id="overall-bar" class="overall-fill" style="width: 0%"></div>
             </div>
-            <div class="progress-track">
-              <div id="overall-bar" class="progress-fill" style="width: 0%"></div>
-            </div>
+
             <div id="queue-list" class="queue-list">
-              <div class="empty-state">No active downloads yet.</div>
+              <div class="empty-queue">
+                <div class="empty-icon">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M9 18V5l12-2v13"></path>
+                    <circle cx="6" cy="18" r="3"></circle>
+                    <circle cx="18" cy="16" r="3"></circle>
+                  </svg>
+                </div>
+                <p>Paste any YouTube link above and click <strong>Download MP3</strong></p>
+                <span>Supports single songs, bulk .txt lists, shorts, and YouTube Music.</span>
+              </div>
             </div>
           </div>
         </section>
 
-        <!-- TAB 2: COOKIES & FALLBACK -->
-        <section id="tab-cookies" class="tab-panel">
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2>Multi-Backend Automatic Fallback Engine</h2>
-                <p class="hint">When YouTube blocks or errors on the desktop web client, each track automatically retries across mobile and TV backends.</p>
+        <!-- VIEW 2: SETTINGS -->
+        <section id="view-settings" class="view">
+          <div class="settings-scroll">
+            <!-- Cookies Card -->
+            <div class="panel">
+              <div class="panel-top">
+                <div>
+                  <h2>YouTube Cookies</h2>
+                  <p class="desc">Saved cookies stay active permanently. If they ever expire or fail, Hukam MP3 automatically switches to iOS &amp; Android fallback.</p>
+                </div>
+                <span id="cookie-status-pill" class="badge-pill">Automatic Mode</span>
               </div>
-            </div>
 
-            <div class="pipeline-strip">
-              <span class="pipe-node">1. PC / Web</span>
-              <span class="pipe-arrow">→</span>
-              <span class="pipe-node">2. Android VR / TV</span>
-              <span class="pipe-arrow">→</span>
-              <span class="pipe-node">3. iOS / Safari</span>
-              <span class="pipe-arrow">→</span>
-              <span class="pipe-node">4. Android / MWeb</span>
-              <span class="pipe-arrow">→</span>
-              <span class="pipe-node">5. TV / Embedded</span>
-            </div>
+              <div class="mode-cards">
+                <label class="mode-card">
+                  <input type="radio" name="cookie-mode" value="custom_paste" />
+                  <div>
+                    <strong>Saved Custom Cookies</strong>
+                    <span>Best for restricted or logged-in videos (permanent default)</span>
+                  </div>
+                </label>
 
-            <div class="options-row" style="margin-top: 12px;">
-              <label class="check-label">
-                <input id="chk-fallback" type="checkbox" checked />
-                <span>Enable Automatic Multi-Backend Fallback (Recommended)</span>
-              </label>
+                <label class="mode-card">
+                  <input type="radio" name="cookie-mode" value="none" checked />
+                  <div>
+                    <strong>Automatic (No Cookies)</strong>
+                    <span>Works for public videos with automatic fallback</span>
+                  </div>
+                </label>
 
-              <label class="check-label">
-                <input id="chk-embed-meta" type="checkbox" checked />
-                <span>Embed ID3 Metadata</span>
-              </label>
-
-              <label class="check-label">
-                <input id="chk-embed-thumb" type="checkbox" checked />
-                <span>Embed Cover Art</span>
-              </label>
-
-              <div class="inline-select">
-                <label for="sel-workers">Parallel</label>
-                <select id="sel-workers" class="select-input">
-                  <option value="1">1</option>
-                  <option value="2" selected>2</option>
-                  <option value="3">3</option>
-                </select>
+                <label class="mode-card">
+                  <input type="radio" name="cookie-mode" value="browser" />
+                  <div>
+                    <strong>Browser Login</strong>
+                    <span>Read directly from Chrome, Edge, Firefox, or Brave</span>
+                  </div>
+                </label>
               </div>
-            </div>
-          </div>
 
-          <div class="card grow-card">
-            <div class="card-head">
-              <div>
-                <h2>Custom Cookies Manager</h2>
-                <p class="hint">Use for age-restricted, members-only, or bot-checked videos. Browser DB lock errors on Windows auto-recover cleanly.</p>
-              </div>
-            </div>
-
-            <div class="radio-row">
-              <label class="radio-label">
-                <input type="radio" name="cookie-mode" value="none" checked />
-                <span>None (Auto — Recommended)</span>
-              </label>
-              <label class="radio-label">
-                <input type="radio" name="cookie-mode" value="custom_paste" />
-                <span>Paste Custom Cookies</span>
-              </label>
-              <label class="radio-label">
-                <input type="radio" name="cookie-mode" value="custom_file" />
-                <span>Custom cookies.txt File</span>
-              </label>
-              <label class="radio-label">
-                <input type="radio" name="cookie-mode" value="browser" />
-                <span>Browser Cookies</span>
-              </label>
-            </div>
-
-            <div class="folder-row" style="margin-top: 10px;">
-              <label for="input-cookie-file" class="field-label">cookies.txt</label>
-              <input id="input-cookie-file" type="text" class="text-input" placeholder="Path to Netscape cookies.txt file..." />
-              <button id="btn-browse-cookie" class="btn btn-subtle btn-sm">Browse...</button>
-              <div class="inline-select">
-                <label for="sel-browser">Browser</label>
-                <select id="sel-browser" class="select-input">
-                  <option value="chrome">Chrome</option>
-                  <option value="edge">Edge</option>
-                  <option value="firefox">Firefox</option>
-                  <option value="brave">Brave</option>
+              <!-- Browser sub-row (shown when browser mode selected) -->
+              <div id="browser-picker-row" class="inline-row hidden">
+                <span class="control-label">Select Browser</span>
+                <select id="sel-browser" class="clean-select">
+                  <option value="chrome">Google Chrome</option>
+                  <option value="edge">Microsoft Edge</option>
+                  <option value="firefox">Mozilla Firefox</option>
+                  <option value="brave">Brave Browser</option>
                   <option value="opera">Opera</option>
                 </select>
               </div>
-            </div>
 
-            <textarea
-              id="txt-cookies"
-              class="code-textarea grow-textarea"
-              placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;2147483647&#9;COOKIE_NAME&#9;COOKIE_VALUE"
-              spellcheck="false"
-            ></textarea>
-
-            <div class="cookie-footer">
-              <span id="lbl-cookie-status" class="hint">Paste Netscape-format cookies above and click "Save &amp; Validate Cookies".</span>
-              <div class="head-controls">
-                <button id="btn-load-cookie-box" class="btn btn-subtle btn-sm">Load File into Box</button>
-                <button id="btn-save-cookies" class="btn btn-emerald btn-sm">Save &amp; Validate Cookies</button>
-                <button id="btn-clear-cookies" class="btn btn-subtle btn-sm">Clear</button>
+              <!-- Custom Cookies Paste Area -->
+              <div class="cookie-box-wrap">
+                <div class="panel-top">
+                  <span class="control-label">Paste Netscape cookies.txt (if expired, paste fresh cookies and click Save)</span>
+                  <div class="btn-row">
+                    <button id="btn-load-cookie-box" class="btn btn-soft btn-xs">Load cookies.txt</button>
+                    <button id="btn-clear-cookies" class="btn btn-ghost btn-xs">Clear</button>
+                  </div>
+                </div>
+                <textarea
+                  id="txt-cookies"
+                  class="cookie-textarea"
+                  rows="5"
+                  placeholder="# Netscape HTTP Cookie File&#10;Paste your exported YouTube cookies here..."
+                  spellcheck="false"
+                ></textarea>
+                <div class="cookie-save-row">
+                  <span id="lbl-cookie-feedback" class="desc">Cookies are stored privately on your PC only.</span>
+                  <button id="btn-save-cookies" class="btn btn-primary btn-xs">Save Cookies as Default</button>
+                </div>
               </div>
             </div>
-          </div>
-        </section>
 
-        <!-- TAB 3: LOGS & DIAGNOSTICS -->
-        <section id="tab-logs" class="tab-panel">
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2>Engine Diagnostics &amp; Auto-Updater</h2>
-                <p id="lbl-diag-info" class="mono-muted">Checking yt-dlp and FFmpeg status...</p>
-              </div>
-              <div class="head-controls">
-                <button id="btn-diag-update" class="btn btn-emerald btn-sm">Update yt-dlp (-U)</button>
-                <button id="btn-diag-setup" class="btn btn-indigo btn-sm">Verify / Setup Engines</button>
-                <button id="btn-copy-logs" class="btn btn-subtle btn-sm">Copy Log</button>
-                <button id="btn-clear-logs" class="btn btn-subtle btn-sm">Clear</button>
+            <!-- Preferences Card -->
+            <div class="panel">
+              <h2>Download Preferences</h2>
+
+              <div class="pref-list">
+                <div class="pref-row">
+                  <div>
+                    <strong>Smart automatic fallback</strong>
+                    <span>Automatically tries Desktop, Android VR, iOS, and Android if YouTube blocks a download.</span>
+                  </div>
+                  <label class="switch">
+                    <input id="chk-fallback" type="checkbox" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="pref-row">
+                  <div>
+                    <strong>Include album art &amp; song info</strong>
+                    <span>Saves title, artist metadata, and thumbnail artwork inside each MP3.</span>
+                  </div>
+                  <label class="switch">
+                    <input id="chk-embed-meta" type="checkbox" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="pref-row">
+                  <div>
+                    <strong>Download full playlists</strong>
+                    <span>Turn on only when you want every song from a YouTube playlist link.</span>
+                  </div>
+                  <label class="switch">
+                    <input id="chk-playlists" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="pref-row">
+                  <div>
+                    <strong>Simultaneous downloads</strong>
+                    <span>How many songs to download at the same time.</span>
+                  </div>
+                  <select id="sel-workers" class="clean-select">
+                    <option value="1">1 at a time</option>
+                    <option value="2" selected>2 at a time</option>
+                    <option value="3">3 at a time</option>
+                  </select>
+                </div>
+
+                <div class="pref-row">
+                  <div>
+                    <strong>Default save folder</strong>
+                    <span id="lbl-settings-folder">C:\Users\...\Music\Hukam YT MP3</span>
+                  </div>
+                  <button id="btn-settings-folder" class="btn btn-soft btn-xs">Change Folder</button>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div class="card grow-card">
-            <div id="log-console" class="log-console"></div>
+            <!-- Updates & Advanced Card -->
+            <div class="panel">
+              <div class="panel-top">
+                <div>
+                  <h2>Engine &amp; Updates</h2>
+                  <p id="lbl-engine-status" class="desc">Checking downloader engine...</p>
+                </div>
+                <div class="btn-row">
+                  <button id="btn-update-engine" class="btn btn-primary btn-xs">Update Engine</button>
+                  <button id="btn-verify-engine" class="btn btn-soft btn-xs">Repair / Verify</button>
+                  <button id="btn-open-labs" class="btn btn-ghost btn-xs">Hukam Labs ↗</button>
+                </div>
+              </div>
+
+              <details class="adv-details">
+                <summary>Show Technical Activity Log</summary>
+                <div class="log-toolbar">
+                  <span class="desc">Only needed for troubleshooting.</span>
+                  <div class="btn-row">
+                    <button id="btn-copy-logs" class="btn btn-soft btn-xs">Copy</button>
+                    <button id="btn-clear-logs" class="btn btn-ghost btn-xs">Clear</button>
+                  </div>
+                </div>
+                <div id="log-console" class="log-console"></div>
+              </details>
+            </div>
           </div>
         </section>
       </main>

@@ -2,6 +2,7 @@ use crate::binaries::{ensure_ffmpeg, ensure_yt_dlp};
 #[cfg(windows)]
 use crate::binaries::CREATE_NO_WINDOW;
 use crate::config::{get_custom_cookies_file, AppSettings};
+use regex::Regex;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -12,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
+use tokio::sync::mpsc;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -20,38 +22,51 @@ pub struct FallbackStrategy {
     pub label: &'static str,
     pub player_client: Option<&'static str>,
     pub use_cookies: bool,
+    pub use_ejs_remote: bool,
     pub format_selector: &'static str,
 }
 
 pub const FALLBACK_STRATEGIES: &[FallbackStrategy] = &[
     FallbackStrategy {
-        label: "PC / Web",
-        player_client: None,
+        label: "Desktop (Cookies)",
+        player_client: Some("tv,web"),
         use_cookies: true,
+        use_ejs_remote: true,
+        format_selector: "bestaudio/best",
+    },
+    FallbackStrategy {
+        label: "Desktop (Standard)",
+        player_client: None,
+        use_cookies: false,
+        use_ejs_remote: false,
         format_selector: "bestaudio/best",
     },
     FallbackStrategy {
         label: "Android VR / TV",
         player_client: Some("android_vr,tv_embedded"),
         use_cookies: false,
+        use_ejs_remote: false,
         format_selector: "bestaudio/best",
     },
     FallbackStrategy {
-        label: "iOS / Safari",
+        label: "iOS Fallback",
         player_client: Some("ios,web_safari"),
         use_cookies: false,
+        use_ejs_remote: false,
         format_selector: "bestaudio/best",
     },
     FallbackStrategy {
-        label: "Android / MWeb",
+        label: "Android Fallback",
         player_client: Some("android,mweb"),
         use_cookies: false,
+        use_ejs_remote: false,
         format_selector: "bestaudio/best",
     },
     FallbackStrategy {
-        label: "TV / Embedded",
-        player_client: Some("tv,web_embedded,web"),
+        label: "Mobile Web",
+        player_client: Some("mweb,web_embedded"),
         use_cookies: true,
+        use_ejs_remote: false,
         format_selector: "bestaudio[ext=m4a]/bestaudio/best",
     },
 ];
@@ -61,9 +76,12 @@ pub struct DownloadItemUpdate {
     pub index: usize,
     pub url: String,
     pub title: String,
-    pub status: String, // queued, downloading, converting, done, failed, cancelled
+    pub status: String, // queued, preparing, downloading, converting, done, failed, cancelled
+    pub stage_text: String,
+    pub speed: String,
     pub progress: f32,
     pub client_used: String,
+    pub cookie_warning: bool,
     pub output_paths: Vec<String>,
     pub error: String,
 }
@@ -120,6 +138,22 @@ fn is_cookie_lock_error(msg: &str) -> bool {
     .any(|h| low.contains(h))
 }
 
+fn is_cookie_expired_hint(msg: &str) -> bool {
+    let low = msg.to_lowercase();
+    [
+        "sign in to confirm",
+        "cookies are no longer valid",
+        "rotated",
+        "login required",
+        "http error 403",
+        "http error 401",
+        "no video formats found",
+        "confirm you're not a bot",
+    ]
+    .iter()
+    .any(|h| low.contains(h))
+}
+
 fn is_permanent_error(msg: &str) -> bool {
     let low = msg.to_lowercase();
     [
@@ -131,6 +165,27 @@ fn is_permanent_error(msg: &str) -> bool {
     ]
     .iter()
     .any(|h| low.contains(h))
+}
+
+fn friendly_error_message(raw: &str) -> String {
+    let low = raw.to_lowercase();
+    if low.contains("private video") {
+        "This video is private. Update your YouTube cookies in Settings to access it.".to_string()
+    } else if low.contains("video unavailable") || low.contains("has been removed") {
+        "This YouTube video is unavailable or has been removed.".to_string()
+    } else if low.contains("sign in to confirm") || low.contains("not a bot") {
+        "YouTube asked for verification. Paste fresh YouTube cookies in Settings and retry."
+            .to_string()
+    } else if low.contains("age") && low.contains("sign in") {
+        "Age-restricted video. Paste fresh YouTube cookies in Settings and retry.".to_string()
+    } else if low.contains("timed out") || low.contains("getaddrinfo") || low.contains("network") {
+        "Network connection issue. Check your internet connection and click Retry.".to_string()
+    } else if low.contains("no video formats") {
+        "Could not fetch audio stream from YouTube. Try updating the engine in Settings."
+            .to_string()
+    } else {
+        "Could not download this link. Click Retry or check Activity Log in Settings.".to_string()
+    }
 }
 
 pub async fn prepare_engines<F>(log: &F) -> Result<(PathBuf, PathBuf), String>
@@ -161,9 +216,12 @@ where
         index,
         url: url.clone(),
         title: String::new(),
-        status: "downloading".to_string(),
+        status: "preparing".to_string(),
+        stage_text: "Getting video info...".to_string(),
+        speed: String::new(),
         progress: 0.0,
         client_used: String::new(),
+        cookie_warning: false,
         output_paths: Vec::new(),
         error: String::new(),
     };
@@ -171,24 +229,41 @@ where
 
     if let Err(e) = fs::create_dir_all(&target_dir) {
         item.status = "failed".to_string();
+        item.stage_text = "Could not open save folder".to_string();
         item.error = format!("Could not create output folder: {e}");
         emit_update(item.clone());
         return item;
     }
 
     let cookie_src = resolve_cookie_source(&settings);
-    let strategies: &[FallbackStrategy] = if settings.fallback_enabled {
+    let has_cookies = !matches!(cookie_src, CookieSource::None);
+
+    // Build ordered strategy list:
+    // - If user has cookies configured, try cookie strategy first, then cookieless fallbacks (Desktop -> Android VR -> iOS -> Android)
+    // - If user has NO cookies configured, skip cookie-only strategy #0 and start directly with fast Desktop Standard -> Android VR -> iOS -> Android
+    let mut active_strategies: Vec<&FallbackStrategy> = if settings.fallback_enabled {
         FALLBACK_STRATEGIES
+            .iter()
+            .filter(|s| has_cookies || !s.use_cookies)
+            .collect()
+    } else if has_cookies {
+        vec![&FALLBACK_STRATEGIES[0]]
     } else {
-        &FALLBACK_STRATEGIES[..1]
+        vec![&FALLBACK_STRATEGIES[1]]
     };
 
+    if active_strategies.is_empty() {
+        active_strategies.push(&FALLBACK_STRATEGIES[1]);
+    }
+
     let mut browser_cookies_broken = false;
+    let mut cookies_failed_once = false;
     let mut last_error = String::new();
 
-    for (s_idx, strategy) in strategies.iter().enumerate() {
+    for (s_idx, strategy) in active_strategies.iter().enumerate() {
         if cancel_flag.load(Ordering::Relaxed) {
             item.status = "cancelled".to_string();
+            item.stage_text = "Cancelled".to_string();
             item.error = "Cancelled by user".to_string();
             emit_update(item.clone());
             return item;
@@ -203,7 +278,13 @@ where
         };
 
         item.client_used = strategy.label.to_string();
-        item.status = "downloading".to_string();
+        item.status = "preparing".to_string();
+        item.stage_text = if s_idx == 0 {
+            "Getting video info...".to_string()
+        } else {
+            format!("Retrying via {}...", strategy.label)
+        };
+        item.speed.clear();
         item.progress = 0.0;
         emit_update(item.clone());
 
@@ -212,7 +293,7 @@ where
         } else {
             emit_log(
                 "warn",
-                &format!("[{}] Falling back to {} backend...", index + 1, strategy.label),
+                &format!("[{}] Switching to {} fallback...", index + 1, strategy.label),
             );
         }
 
@@ -237,6 +318,13 @@ where
                 item.output_paths = files;
                 item.progress = 100.0;
                 item.status = "done".to_string();
+                item.speed.clear();
+                item.cookie_warning = cookies_failed_once && !strategy.use_cookies;
+                item.stage_text = if item.output_paths.len() > 1 {
+                    format!("Saved {} MP3 tracks", item.output_paths.len())
+                } else {
+                    "Saved MP3".to_string()
+                };
                 item.error.clear();
                 emit_update(item.clone());
                 emit_log(
@@ -254,19 +342,20 @@ where
             Err(err_msg) => {
                 if cancel_flag.load(Ordering::Relaxed) || err_msg == "CANCELLED" {
                     item.status = "cancelled".to_string();
+                    item.stage_text = "Cancelled".to_string();
                     item.error = "Cancelled by user".to_string();
                     emit_update(item.clone());
                     return item;
                 }
 
-                // Auto-recover if thumbnail embedding caused a failure
+                // Auto-recover if cover art embedding failed
                 if settings.embed_thumbnail
                     && (err_msg.to_lowercase().contains("thumbnail")
                         || err_msg.to_lowercase().contains("embedthumbnail"))
                 {
                     emit_log(
                         "warn",
-                        &format!("[{}] Cover art embed failed, retrying audio-only MP3...", index + 1),
+                        &format!("[{}] Cover art embed failed, retrying MP3 without cover art...", index + 1),
                     );
                     if let Ok(files) = run_yt_dlp_attempt(
                         &mut item,
@@ -287,6 +376,8 @@ where
                         item.output_paths = files;
                         item.progress = 100.0;
                         item.status = "done".to_string();
+                        item.speed.clear();
+                        item.stage_text = "Saved MP3".to_string();
                         item.error.clear();
                         emit_update(item.clone());
                         emit_log("success", &format!("[{}] Saved ({}): {}", index + 1, strategy.label, item.title));
@@ -294,17 +385,28 @@ where
                     }
                 }
 
-                if matches!(effective_cookie, CookieSource::Browser(_)) && is_cookie_lock_error(&err_msg) {
-                    browser_cookies_broken = true;
-                    emit_log(
-                        "warn",
-                        &format!(
-                            "[{}] Browser cookies locked on Windows. Continuing with fallback backends...",
-                            index + 1
-                        ),
-                    );
-                    last_error = err_msg;
-                    continue;
+                if strategy.use_cookies && !matches!(effective_cookie, CookieSource::None) {
+                    if matches!(effective_cookie, CookieSource::Browser(_))
+                        && is_cookie_lock_error(&err_msg)
+                    {
+                        browser_cookies_broken = true;
+                        emit_log(
+                            "warn",
+                            &format!(
+                                "[{}] Browser cookies locked on Windows. Switching to fallback...",
+                                index + 1
+                            ),
+                        );
+                    } else if is_cookie_expired_hint(&err_msg) {
+                        cookies_failed_once = true;
+                        emit_log(
+                            "warn",
+                            &format!(
+                                "[{}] Saved cookies were rejected or expired. Switching to fallback...",
+                                index + 1
+                            ),
+                        );
+                    }
                 }
 
                 let short_err: String = err_msg.chars().take(220).collect();
@@ -319,6 +421,9 @@ where
     }
 
     item.status = "failed".to_string();
+    item.speed.clear();
+    item.cookie_warning = cookies_failed_once;
+    item.stage_text = friendly_error_message(&last_error);
     item.error = if last_error.is_empty() {
         "All backends failed".to_string()
     } else {
@@ -370,6 +475,7 @@ where
     let bitrate = format!("{}K", settings.bitrate.trim());
 
     let mut args: Vec<String> = vec![
+        "--progress".into(), // CRITICAL: re-enables live progress when --print is used!
         "--newline".into(),
         "--no-color".into(),
         "-x".into(),
@@ -383,24 +489,30 @@ where
         ffmpeg_dir,
         "--windows-filenames".into(),
         "--retries".into(),
-        "5".into(),
+        "4".into(),
         "--fragment-retries".into(),
-        "5".into(),
+        "4".into(),
         "--socket-timeout".into(),
-        "30".into(),
+        "25".into(),
         "--js-runtimes".into(),
         "deno".into(),
         "--js-runtimes".into(),
         "node".into(),
-        "--remote-components".into(),
-        "ejs:github".into(),
         "--progress-template".into(),
-        "download:HUKAM_PROG|%(progress._percent_str)s|%(info.title)s".into(),
+        "download:HUKAM_PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(info.title)s"
+            .into(),
+        "--print".into(),
+        "before_dl:HUKAM_META|%(title)s".into(),
         "--print".into(),
         "after_move:HUKAM_SAVED|%(filepath)s".into(),
         "-o".into(),
         out_template,
     ];
+
+    if strategy.use_ejs_remote {
+        args.push("--remote-components".into());
+        args.push("ejs:github".into());
+    }
 
     if !settings.allow_playlists {
         args.push("--no-playlist".into());
@@ -444,17 +556,33 @@ where
     let stdout = child.stdout.take().ok_or("No stdout handle")?;
     let stderr = child.stderr.take().ok_or("No stderr handle")?;
 
-    let stderr_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr).lines();
-        let mut lines = Vec::new();
+    // Merge BOTH stdout and stderr into one live stream so we never miss progress or metadata lines
+    let (tx, mut rx) = mpsc::unbounded_channel::<(bool, String)>(); // (is_stderr, line)
+
+    let tx_out = tx.clone();
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = reader.next_line().await {
-            lines.push(line);
+            if tx_out.send((false, line)).is_err() {
+                break;
+            }
         }
-        lines
     });
 
+    let tx_err = tx.clone();
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            if tx_err.send((true, line)).is_err() {
+                break;
+            }
+        }
+    });
+    drop(tx);
+
+    let fallback_pct_re = Regex::new(r"\[download\]\s+([0-9]+(?:\.[0-9]+)?)%").ok();
     let mut saved_files: Vec<String> = Vec::new();
-    let mut stdout_reader = BufReader::new(stdout).lines();
+    let mut err_lines: Vec<String> = Vec::new();
 
     loop {
         if cancel_flag.load(Ordering::Relaxed) {
@@ -463,19 +591,47 @@ where
         }
 
         tokio::select! {
-            line_res = stdout_reader.next_line() => {
-                match line_res {
-                    Ok(Some(line)) => {
-                        if let Some(rest) = line.strip_prefix("HUKAM_PROG|") {
-                            let mut parts = rest.splitn(2, '|');
-                            let pct_raw = parts.next().unwrap_or("0").trim().trim_end_matches('%');
+            msg = rx.recv() => {
+                match msg {
+                    Some((is_stderr, raw_line)) => {
+                        let line = raw_line.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+
+                        if let Some(title) = line.strip_prefix("HUKAM_META|") {
+                            let t = title.trim();
+                            if !t.is_empty() && t != "NA" {
+                                item.title = t.to_string();
+                                if item.status == "preparing" {
+                                    item.stage_text = "Starting download...".to_string();
+                                }
+                                emit_update(item.clone());
+                            }
+                        } else if let Some(rest) = line.strip_prefix("HUKAM_PROG|") {
+                            let mut parts = rest.splitn(3, '|');
+                            let pct_raw = parts.next().unwrap_or("0").trim().trim_end_matches('%').trim();
+                            let spd_raw = parts.next().unwrap_or("").trim();
                             let title_raw = parts.next().unwrap_or("").trim();
+
                             if !title_raw.is_empty() && title_raw != "NA" {
                                 item.title = title_raw.to_string();
                             }
                             if let Ok(pct) = pct_raw.parse::<f32>() {
+                                let scaled = (pct * 0.92).clamp(1.0, 92.0);
                                 item.status = "downloading".to_string();
-                                item.progress = (pct * 0.94).clamp(0.0, 94.0);
+                                item.progress = scaled;
+                                let clean_spd = if spd_raw.is_empty() || spd_raw.contains("Unknown") || spd_raw == "NA" {
+                                    String::new()
+                                } else {
+                                    spd_raw.to_string()
+                                };
+                                item.speed = clean_spd.clone();
+                                item.stage_text = if clean_spd.is_empty() {
+                                    format!("Downloading · {}%", pct.round() as i32)
+                                } else {
+                                    format!("Downloading · {}% · {}", pct.round() as i32, clean_spd)
+                                };
                                 emit_update(item.clone());
                             }
                         } else if let Some(fp) = line.strip_prefix("HUKAM_SAVED|") {
@@ -485,12 +641,33 @@ where
                             }
                         } else if line.contains("[ExtractAudio]") || line.contains("[Metadata]") || line.contains("[EmbedThumbnail]") {
                             item.status = "converting".to_string();
-                            item.progress = 96.0;
+                            item.progress = 95.0;
+                            item.speed.clear();
+                            item.stage_text = "Converting to MP3...".to_string();
                             emit_update(item.clone());
+                        } else if line.contains("Downloading item ") {
+                            item.status = "preparing".to_string();
+                            item.stage_text = line.replace("[download] ", "");
+                            emit_update(item.clone());
+                        } else if let Some(cap) = fallback_pct_re.as_ref().and_then(|r| r.captures(line)) {
+                            if let Some(m) = cap.get(1) {
+                                if let Ok(pct) = m.as_str().parse::<f32>() {
+                                    item.status = "downloading".to_string();
+                                    item.progress = (pct * 0.92).clamp(1.0, 92.0);
+                                    item.stage_text = format!("Downloading · {}%", pct.round() as i32);
+                                    emit_update(item.clone());
+                                }
+                            }
+                        } else if is_stderr {
+                            if line.starts_with("WARNING:") && !line.to_lowercase().contains("skipping") {
+                                emit_log("warn", line);
+                            }
+                            if line.contains("ERROR:") || line.starts_with("WARNING:") {
+                                err_lines.push(line.to_string());
+                            }
                         }
                     }
-                    Ok(None) => break,
-                    Err(_) => break,
+                    None => break,
                 }
             }
             _ = tokio::time::sleep(tokio::time::Duration::from_millis(120)) => {
@@ -506,25 +683,21 @@ where
         .wait()
         .await
         .map_err(|e| format!("Failed waiting for yt-dlp: {e}"))?;
-    let stderr_lines = stderr_task.await.unwrap_or_default();
-
-    for l in &stderr_lines {
-        if l.starts_with("WARNING:") && !l.to_lowercase().contains("skipping") {
-            emit_log("warn", l);
-        }
-    }
 
     if !status.success() {
-        let err_joined = stderr_lines
+        let err_joined = err_lines
             .iter()
-            .filter(|l| l.contains("ERROR:") || !l.trim().is_empty())
+            .filter(|l| l.contains("ERROR:"))
             .cloned()
             .collect::<Vec<_>>()
             .join(" | ");
-        return Err(if err_joined.is_empty() {
-            format!("yt-dlp exited with code {:?}", status.code())
-        } else {
+        let fallback_err = err_lines.join(" | ");
+        return Err(if !err_joined.is_empty() {
             err_joined
+        } else if !fallback_err.is_empty() {
+            fallback_err
+        } else {
+            format!("yt-dlp exited with code {:?}", status.code())
         });
     }
 

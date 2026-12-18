@@ -65,6 +65,11 @@ pub struct AppSettings {
 
 impl Default for AppSettings {
     fn default() -> Self {
+        let has_saved_cookies = get_custom_cookies_file()
+            .metadata()
+            .map(|m| m.len() > 20)
+            .unwrap_or(false);
+
         Self {
             output_dir: get_default_music_dir().to_string_lossy().to_string(),
             ask_before_download: false,
@@ -73,7 +78,11 @@ impl Default for AppSettings {
             allow_playlists: false,
             embed_metadata: true,
             embed_thumbnail: true,
-            cookie_mode: "none".to_string(),
+            cookie_mode: if has_saved_cookies {
+                "custom_paste".to_string()
+            } else {
+                "none".to_string()
+            },
             cookie_file_path: String::new(),
             cookie_browser: "chrome".to_string(),
             fallback_enabled: true,
@@ -112,13 +121,20 @@ pub struct CookieValidationResult {
 pub fn normalize_and_save_custom_cookies(raw_text: &str) -> CookieValidationResult {
     let path = get_custom_cookies_file();
     let path_str = path.to_string_lossy().to_string();
-    let trimmed = raw_text.trim();
+
+    // Trim whitespace and optional accidental wrapping quotes
+    let mut trimmed = raw_text.trim();
+    if (trimmed.starts_with('"') && trimmed.ends_with('"'))
+        || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
 
     if trimmed.is_empty() {
         let _ = fs::remove_file(&path);
         return CookieValidationResult {
             ok: false,
-            message: "Custom cookies cleared.".to_string(),
+            message: "Saved cookies cleared.".to_string(),
             count: 0,
             path: path_str,
         };
@@ -139,6 +155,13 @@ pub fn normalize_and_save_custom_cookies(raw_text: &str) -> CookieValidationResu
             cleaned_lines.push(l.to_string());
             continue;
         }
+        // Note: Cookie-Editor exports HttpOnly cookies with `#HttpOnly_` prefix!
+        // These ARE real cookie rows with 7 tab-separated columns.
+        if s.starts_with("#HttpOnly_") && l.split('\t').count() >= 7 {
+            cookie_rows += 1;
+            cleaned_lines.push(l.to_string());
+            continue;
+        }
         if s.starts_with('#') {
             cleaned_lines.push(l.to_string());
             continue;
@@ -152,7 +175,7 @@ pub fn normalize_and_save_custom_cookies(raw_text: &str) -> CookieValidationResu
     if cookie_rows == 0 {
         return CookieValidationResult {
             ok: false,
-            message: "No valid Netscape cookie rows found (must be tab-separated with 7 columns)."
+            message: "Could not read cookies. Please export them in Netscape (.txt) format."
                 .to_string(),
             count: 0,
             path: path_str,
@@ -168,7 +191,7 @@ pub fn normalize_and_save_custom_cookies(raw_text: &str) -> CookieValidationResu
     if let Err(e) = fs::write(&path, format!("{}\n", out.join("\n"))) {
         return CookieValidationResult {
             ok: false,
-            message: format!("Failed to save custom_cookies.txt: {e}"),
+            message: format!("Could not save cookies: {e}"),
             count: 0,
             path: path_str,
         };
@@ -176,7 +199,7 @@ pub fn normalize_and_save_custom_cookies(raw_text: &str) -> CookieValidationResu
 
     CookieValidationResult {
         ok: true,
-        message: format!("Saved {cookie_rows} Netscape cookie entries."),
+        message: format!("Saved {cookie_rows} YouTube cookies permanently."),
         count: cookie_rows,
         path: path_str,
     }

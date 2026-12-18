@@ -81,6 +81,23 @@ fn cmd_save_custom_cookies(raw_text: String) -> CookieValidationResult {
 }
 
 #[tauri::command]
+fn cmd_count_custom_cookies() -> usize {
+    let raw = read_custom_cookies();
+    raw.lines()
+        .filter(|l| {
+            let s = l.trim();
+            if s.is_empty() {
+                return false;
+            }
+            if s.starts_with("#HttpOnly_") {
+                return l.split('\t').count() >= 7;
+            }
+            !s.starts_with('#') && l.split('\t').count() >= 7
+        })
+        .count()
+}
+
+#[tauri::command]
 fn cmd_parse_urls(raw_text: String) -> ParsedUrls {
     extract_urls_from_text(&raw_text)
 }
@@ -256,6 +273,7 @@ pub fn run() {
             cmd_save_settings,
             cmd_read_custom_cookies,
             cmd_save_custom_cookies,
+            cmd_count_custom_cookies,
             cmd_parse_urls,
             cmd_import_txt,
             cmd_export_txt,
@@ -283,13 +301,18 @@ mod tests {
         assert_eq!(parsed.valid.len(), 2);
         assert_eq!(parsed.ignored.len(), 1);
 
+        let backup = read_custom_cookies();
         let bad = normalize_and_save_custom_cookies("random text");
         assert!(!bad.ok);
         let good = normalize_and_save_custom_cookies(
-            ".youtube.com\tTRUE\t/\tTRUE\t2147483647\tTEST\t123",
+            "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t2147483647\t__Secure-3PSID\t123\n.youtube.com\tTRUE\t/\tTRUE\t2147483647\tTEST\t123",
         );
-        assert!(good.ok && good.count == 1);
-        let _ = normalize_and_save_custom_cookies("");
+        assert!(good.ok && good.count == 2);
+        if !backup.trim().is_empty() {
+            let _ = normalize_and_save_custom_cookies(&backup);
+        } else {
+            let _ = normalize_and_save_custom_cookies("");
+        }
     }
 
     #[tokio::test]
@@ -312,8 +335,12 @@ mod tests {
             embed_metadata: true,
             embed_thumbnail: true,
             fallback_enabled: true,
+            cookie_mode: "none".to_string(),
             ..Default::default()
         };
+
+        let saw_progress_flag = Arc::new(AtomicBool::new(false));
+        let sp_clone = saw_progress_flag.clone();
 
         let res = download_single_url(
             0,
@@ -324,10 +351,16 @@ mod tests {
             ff,
             Arc::new(AtomicBool::new(false)),
             |lvl, msg| println!("[{lvl}] {msg}"),
-            |_| {},
+            move |upd| {
+                if upd.progress > 0.0 && upd.progress < 100.0 {
+                    sp_clone.store(true, Ordering::Relaxed);
+                }
+            },
         )
         .await;
 
+        let saw_progress = saw_progress_flag.load(Ordering::Relaxed);
+        assert!(saw_progress, "Expected live intermediate progress updates between 0% and 100%!");
         assert_eq!(res.status, "done", "Download failed: {}", res.error);
         assert!(!res.output_paths.is_empty());
         assert!(Path::new(&res.output_paths[0]).is_file());

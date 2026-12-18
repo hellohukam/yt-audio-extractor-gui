@@ -12,11 +12,11 @@
   "app": {
     "windows": [
       {
-        "title": "Hukam YT MP3 Downloader Pro v2.0.0",
-        "width": 1080,
-        "height": 760,
-        "minWidth": 920,
-        "minHeight": 660,
+        "title": "Hukam MP3",
+        "width": 980,
+        "height": 720,
+        "minWidth": 820,
+        "minHeight": 620,
         "resizable": true,
         "center": true
       }

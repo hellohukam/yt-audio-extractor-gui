@@ -49,9 +49,12 @@ interface DownloadItemUpdate {
   index: number;
   url: string;
   title: string;
-  status: string;
+  status: string; // queued, preparing, downloading, converting, done, failed, cancelled
+  stage_text: string;
+  speed: string;
   progress: number;
   client_used: string;
+  cookie_warning: boolean;
   output_paths: string[];
   error: string;
 }
@@ -79,6 +82,8 @@ interface ExportResult {
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // State
+let currentOutputDir = "";
+let selectedBitrate = "320";
 let isRunning = false;
 let queueState = new Map<number, DownloadItemUpdate>();
 let downloadedFiles: string[] = [];
@@ -94,22 +99,36 @@ function showToast(msg: string) {
   toastTimer = window.setTimeout(() => el.classList.add("hidden"), 3400);
 }
 
+function switchView(viewName: "download" | "settings") {
+  document.querySelectorAll<HTMLButtonElement>(".nav-pill").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === viewName);
+  });
+  document.querySelectorAll<HTMLElement>(".view").forEach((v) => {
+    v.classList.toggle("active", v.id === `view-${viewName}`);
+  });
+}
+
 function appendLog(level: string, message: string, timestamp?: string) {
   const consoleEl = $("log-console");
   const ts = timestamp || new Date().toTimeString().slice(0, 8);
-  const tag =
-    level === "success"
-      ? "DONE"
-      : level === "warn"
-      ? "WARN"
-      : level === "error"
-      ? "ERR "
-      : "INFO";
   const div = document.createElement("div");
   div.className = `log-line log-${level}`;
-  div.textContent = `[${ts}] [${tag}] ${message}`;
+  div.textContent = `[${ts}] ${message}`;
   consoleEl.appendChild(div);
   consoleEl.scrollTop = consoleEl.scrollHeight;
+}
+
+function folderBasename(path: string): string {
+  const clean = path.replace(/[\\/]+$/, "");
+  const parts = clean.split(/[\\/]/);
+  return parts[parts.length - 1] || clean || "Music";
+}
+
+function updateFolderLabels(dir: string) {
+  currentOutputDir = dir;
+  $("lbl-folder-name").textContent = folderBasename(dir);
+  $("btn-browse-dir").title = `Save folder: ${dir}`;
+  $("lbl-settings-folder").textContent = dir;
 }
 
 function getSelectedCookieMode(): string {
@@ -118,21 +137,34 @@ function getSelectedCookieMode(): string {
 }
 
 function setSelectedCookieMode(mode: string) {
-  const radio = document.querySelector<HTMLInputElement>(`input[name="cookie-mode"][value="${mode}"]`);
+  const normalized = mode === "custom_file" ? "custom_paste" : mode;
+  const radio = document.querySelector<HTMLInputElement>(
+    `input[name="cookie-mode"][value="${normalized}"]`
+  );
   if (radio) radio.checked = true;
+  $("browser-picker-row").classList.toggle("hidden", normalized !== "browser");
+}
+
+function setBitrate(bitrate: string) {
+  selectedBitrate = bitrate || "320";
+  document.querySelectorAll<HTMLButtonElement>("#quality-segmented .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.bitrate === selectedBitrate);
+  });
 }
 
 function collectSettings(): AppSettings {
+  const saveMode = $<HTMLSelectElement>("sel-save-mode").value;
+  const embedBoth = $<HTMLInputElement>("chk-embed-meta").checked;
   return {
-    output_dir: $<HTMLInputElement>("input-output-dir").value.trim(),
-    ask_before_download: $<HTMLInputElement>("chk-ask-before").checked,
-    stage_then_save: $<HTMLInputElement>("chk-stage-save").checked,
-    bitrate: $<HTMLSelectElement>("sel-bitrate").value,
+    output_dir: currentOutputDir,
+    ask_before_download: saveMode === "ask_before",
+    stage_then_save: saveMode === "stage_after",
+    bitrate: selectedBitrate,
     allow_playlists: $<HTMLInputElement>("chk-playlists").checked,
-    embed_metadata: $<HTMLInputElement>("chk-embed-meta").checked,
-    embed_thumbnail: $<HTMLInputElement>("chk-embed-thumb").checked,
+    embed_metadata: embedBoth,
+    embed_thumbnail: embedBoth,
     cookie_mode: getSelectedCookieMode(),
-    cookie_file_path: $<HTMLInputElement>("input-cookie-file").value.trim(),
+    cookie_file_path: "",
     cookie_browser: $<HTMLSelectElement>("sel-browser").value,
     fallback_enabled: $<HTMLInputElement>("chk-fallback").checked,
     max_workers: parseInt($<HTMLSelectElement>("sel-workers").value, 10) || 2,
@@ -147,98 +179,64 @@ async function persistSettings() {
   }
 }
 
+async function refreshCookieStatusPill() {
+  const mode = getSelectedCookieMode();
+  const count = await invoke<number>("cmd_count_custom_cookies");
+  const pill = $("cookie-status-pill");
+  if (mode === "custom_paste" && count > 0) {
+    pill.textContent = `Active · ${count} cookies saved`;
+    pill.classList.add("active");
+  } else if (mode === "browser") {
+    const b = $<HTMLSelectElement>("sel-browser").value;
+    pill.textContent = `Using ${b.charAt(0).toUpperCase() + b.slice(1)} Login`;
+    pill.classList.add("active");
+  } else {
+    pill.textContent = "Automatic Mode";
+    pill.classList.remove("active");
+  }
+}
+
 async function refreshLinkCount() {
   const raw = $<HTMLTextAreaElement>("txt-urls").value;
+  const hasText = raw.trim().length > 0;
+  $("btn-clear-urls").classList.toggle("hidden", !hasText);
+
+  if (!hasText) {
+    $("lbl-link-count").classList.add("hidden");
+    $("btn-export-txt").classList.add("hidden");
+    return;
+  }
+
   const parsed = await invoke<ParsedUrls>("cmd_parse_urls", { rawText: raw });
-  const badge = $("lbl-link-count");
-  if (parsed.ignored.length > 0) {
-    badge.textContent = `${parsed.valid.length} valid (${parsed.ignored.length} ignored)`;
-    badge.style.color = parsed.valid.length > 0 ? "#10b981" : "#f59e0b";
+  const pill = $("lbl-link-count");
+  pill.classList.remove("hidden");
+  $("btn-export-txt").classList.toggle("hidden", parsed.valid.length === 0);
+
+  if (parsed.valid.length === 0) {
+    pill.textContent = "No YouTube links detected";
+    pill.style.color = "#fbbf24";
   } else {
-    badge.textContent = `${parsed.valid.length} valid link${parsed.valid.length === 1 ? "" : "s"}`;
-    badge.style.color = parsed.valid.length > 0 ? "#10b981" : "#94a3b8";
+    pill.textContent = `${parsed.valid.length} link${parsed.valid.length === 1 ? "" : "s"} ready`;
+    pill.style.color = "";
   }
 }
 
 async function refreshEnvStatus() {
   const env = await invoke<EnvStatus>("cmd_get_env_status");
-  const verBadge = $("hdr-ytdlp-ver");
-  verBadge.textContent = env.yt_dlp_version
-    ? `yt-dlp: ${env.yt_dlp_version}`
-    : "yt-dlp: auto-setup ready";
-  verBadge.style.color = env.yt_dlp_version ? "#a7f3d0" : "#fde68a";
+  const dot = $("hdr-dot");
+  const statusTxt = $("hdr-status-text");
 
-  const ytTxt = env.yt_dlp_path
-    ? `${env.yt_dlp_version || "installed"} (${env.yt_dlp_path})`
-    : "Not found yet (auto-downloads on first run)";
-  const ffTxt = env.ffmpeg_path
-    ? env.ffmpeg_path
-    : "Not found yet (auto-downloads on first run)";
-  $("lbl-diag-info").textContent = `App v${env.app_version}  |  yt-dlp: ${ytTxt}  |  FFmpeg: ${ffTxt}`;
-}
-
-function renderQueue() {
-  const container = $("queue-list");
-  if (queueState.size === 0) {
-    container.innerHTML = `<div class="empty-state">No active downloads yet.</div>`;
-    $("overall-bar").style.width = "0%";
-    return;
+  if (env.ready) {
+    dot.classList.remove("warn");
+    statusTxt.textContent = "Ready";
+  } else {
+    dot.classList.add("warn");
+    statusTxt.textContent = "Auto-setup on first download";
   }
 
-  const items = Array.from(queueState.values()).sort((a, b) => a.index - b.index);
-  let done = 0;
-  let failed = 0;
-  let sumPct = 0;
-
-  const html = items
-    .map((item) => {
-      if (item.status === "done") done++;
-      if (item.status === "failed") failed++;
-      sumPct += Math.max(0, Math.min(100, item.progress || 0));
-
-      const title = item.title || item.url;
-      const pct = Math.round(Math.max(0, Math.min(100, item.progress || 0)));
-      const statusLabel: Record<string, string> = {
-        queued: "QUEUED",
-        downloading: "DOWNLOADING",
-        converting: "MP3 CONVERT",
-        done: "SAVED MP3",
-        failed: "FAILED",
-        cancelled: "CANCELLED",
-      };
-      const barColor =
-        item.status === "done"
-          ? "#10b981"
-          : item.status === "failed"
-          ? "#ef4444"
-          : item.status === "converting"
-          ? "#f59e0b"
-          : "#6366f1";
-
-      return `
-        <div class="queue-item">
-          <div class="q-top">
-            <div class="q-title" title="${escapeHtml(title)}">#${item.index + 1}  ${escapeHtml(title)}</div>
-            <div class="q-badges">
-              ${item.client_used ? `<span class="client-pill">${escapeHtml(item.client_used)}</span>` : ""}
-              <span class="status-pill st-${item.status}">${statusLabel[item.status] || "QUEUED"}</span>
-            </div>
-          </div>
-          <div class="q-bottom">
-            <div class="progress-track">
-              <div class="progress-fill" style="width:${pct}%; background:${barColor}"></div>
-            </div>
-            <span class="q-pct">${pct}%</span>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-
-  container.innerHTML = html;
-  const overall = Math.round(sumPct / items.length);
-  $("overall-bar").style.width = `${overall}%`;
-  $("lbl-overall-stats").textContent = `Completed: ${done}/${items.length}   |   Failed: ${failed}`;
+  const ver = env.yt_dlp_version ? `Engine ${env.yt_dlp_version}` : "Engine installs automatically";
+  const ff = env.ffmpeg_path ? "Audio converter ready" : "Audio converter installs automatically";
+  $("lbl-engine-status").textContent = `${ver} · ${ff}`;
 }
 
 function escapeHtml(s: string): string {
@@ -249,15 +247,82 @@ function escapeHtml(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function iconForStatus(status: string): string {
+  if (status === "done") {
+    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+  }
+  if (status === "failed") {
+    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`;
+  }
+  if (status === "preparing" || status === "converting") {
+    return `<svg class="spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></svg>`;
+  }
+  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>`;
+}
+
+function renderQueue() {
+  const container = $("queue-list");
+  if (queueState.size === 0) {
+    $("overall-progress-wrap").classList.add("hidden");
+    return;
+  }
+
+  $("overall-progress-wrap").classList.remove("hidden");
+  const items = Array.from(queueState.values()).sort((a, b) => a.index - b.index);
+  let done = 0;
+  let failed = 0;
+  let sumPct = 0;
+
+  container.innerHTML = items
+    .map((item) => {
+      if (item.status === "done") done++;
+      if (item.status === "failed") failed++;
+      const pct = Math.round(Math.max(0, Math.min(100, item.progress || 0)));
+      sumPct += pct;
+
+      const title = item.title || item.url;
+      const metaText = item.stage_text || (item.status === "queued" ? "Waiting..." : "");
+      const isIndeterminate =
+        item.status === "preparing" || item.status === "converting";
+
+      return `
+        <div class="track-card">
+          <div class="track-icon st-${item.status}">
+            ${iconForStatus(item.status)}
+          </div>
+          <div class="track-body">
+            <div class="track-head">
+              <div class="track-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+              <span class="track-meta st-${item.status}">${escapeHtml(metaText)}</span>
+            </div>
+            <div class="track-bar">
+              <div class="track-fill st-${item.status} ${isIndeterminate ? "indeterminate" : ""}" style="width:${isIndeterminate ? 38 : pct}%"></div>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const overall = Math.round(sumPct / items.length);
+  $("overall-bar").style.width = `${overall}%`;
+
+  if (isRunning) {
+    $("lbl-overall-stats").textContent = `${done} of ${items.length} finished · ${overall}%`;
+  } else if (done === items.length && done > 0) {
+    $("lbl-overall-stats").textContent = `All ${done} MP3${done === 1 ? "" : "s"} saved!`;
+  } else {
+    $("lbl-overall-stats").textContent = `${done} saved${failed > 0 ? ` · ${failed} failed` : ""}`;
+  }
+}
+
 function setRunningUI(running: boolean) {
   isRunning = running;
-  $<HTMLButtonElement>("btn-start").disabled = running;
-  $<HTMLButtonElement>("btn-start").textContent = running ? "Downloading..." : "Download MP3s";
-  $<HTMLButtonElement>("btn-stop").disabled = !running;
+  $("btn-start").classList.toggle("hidden", running);
+  $("btn-stop").classList.toggle("hidden", !running);
   if (running) {
-    $<HTMLButtonElement>("btn-retry").disabled = true;
-    $<HTMLButtonElement>("btn-save-all").disabled = true;
-    $<HTMLButtonElement>("btn-save-zip").disabled = true;
+    $("post-actions").classList.add("hidden");
+    $("cookie-banner").classList.add("hidden");
   }
 }
 
@@ -271,14 +336,11 @@ async function startBatch(overrideUrls?: string[]) {
     const parsed = await invoke<ParsedUrls>("cmd_parse_urls", {
       rawText: $<HTMLTextAreaElement>("txt-urls").value,
     });
-    if (parsed.ignored.length > 0) {
-      appendLog("warn", `Skipped ${parsed.ignored.length} non-YouTube line(s).`);
-    }
     urls = parsed.valid;
   }
 
   if (urls.length === 0) {
-    showToast("Paste at least one YouTube link or import a .txt file first.");
+    showToast("Paste at least one YouTube link first.");
     return;
   }
 
@@ -288,12 +350,12 @@ async function startBatch(overrideUrls?: string[]) {
     const selected = await open({
       directory: true,
       multiple: false,
-      title: "Choose Folder to Save Downloaded MP3s",
+      title: "Choose Folder to Save Your MP3s",
       defaultPath: settings.output_dir || undefined,
     });
     if (!selected || typeof selected !== "string") return;
     settings.output_dir = selected;
-    $<HTMLInputElement>("input-output-dir").value = selected;
+    updateFolderLabels(selected);
   }
 
   await invoke("cmd_save_settings", { settings });
@@ -306,15 +368,19 @@ async function startBatch(overrideUrls?: string[]) {
       url,
       title: "",
       status: "queued",
+      stage_text: "Waiting...",
+      speed: "",
       progress: 0,
       client_used: "",
+      cookie_warning: false,
       output_paths: [],
       error: "",
     });
   });
-  renderQueue();
+
   setRunningUI(true);
-  $("lbl-overall-stats").textContent = `Starting ${urls.length} link(s)...`;
+  renderQueue();
+  $("lbl-overall-stats").textContent = `Preparing ${urls.length} track${urls.length === 1 ? "" : "s"}...`;
 
   try {
     await invoke("cmd_start_batch", { urls, settings });
@@ -327,14 +393,14 @@ async function startBatch(overrideUrls?: string[]) {
 
 async function handleSaveAllToFolder(moveFromStaging = false) {
   if (downloadedFiles.length === 0) {
-    showToast("No downloaded MP3 files available to save.");
+    showToast("No downloaded MP3s available to save.");
     return;
   }
   const dest = await open({
     directory: true,
     multiple: false,
-    title: "Select Destination Folder for All Downloaded MP3s",
-    defaultPath: $<HTMLInputElement>("input-output-dir").value || undefined,
+    title: "Choose Folder to Save All MP3s",
+    defaultPath: currentOutputDir || undefined,
   });
   if (!dest || typeof dest !== "string") return;
 
@@ -347,24 +413,20 @@ async function handleSaveAllToFolder(moveFromStaging = false) {
     downloadedFiles = res.files;
     activeRunDir = res.destination;
     activeRunStaged = false;
-    $<HTMLInputElement>("input-output-dir").value = dest;
+    updateFolderLabels(dest);
     await persistSettings();
-    appendLog("success", `Saved ${res.count} MP3 file(s) to: ${dest}`);
-    showToast(`Saved ${res.count} MP3 file(s) to selected folder!`);
+    showToast(`Saved ${res.count} MP3${res.count === 1 ? "" : "s"} to ${folderBasename(dest)}!`);
   } catch (e) {
     appendLog("error", String(e));
-    showToast(`Save failed: ${e}`);
+    showToast(`Could not save files: ${e}`);
   }
 }
 
 async function handleSaveAllAsZip() {
-  if (downloadedFiles.length === 0) {
-    showToast("No downloaded MP3 files available.");
-    return;
-  }
+  if (downloadedFiles.length === 0) return;
   const zipPath = await save({
-    title: "Save All Downloaded MP3s as ZIP",
-    defaultPath: "Hukam_YT_MP3_Bundle.zip",
+    title: "Save All MP3s as ZIP",
+    defaultPath: "Hukam_MP3_Songs.zip",
     filters: [{ name: "ZIP Archive", extensions: ["zip"] }],
   });
   if (!zipPath) return;
@@ -374,106 +436,140 @@ async function handleSaveAllAsZip() {
       files: downloadedFiles,
       zipPath,
     });
-    appendLog("success", `Exported ${count} MP3 file(s) to ZIP: ${zipPath}`);
-    showToast(`Saved ${count} MP3 file(s) into ZIP!`);
+    showToast(`Exported ${count} MP3${count === 1 ? "" : "s"} into ZIP!`);
   } catch (e) {
     appendLog("error", String(e));
     showToast(`ZIP export failed: ${e}`);
   }
 }
 
-async function handleUpdateYtDlp() {
-  const b1 = $<HTMLButtonElement>("btn-hdr-update");
-  const b2 = $<HTMLButtonElement>("btn-diag-update");
-  b1.disabled = true;
-  b2.disabled = true;
-  b1.querySelector("span")!.textContent = "Updating...";
-  showToast("Checking & updating yt-dlp engine...");
+async function handleBrowseFolder() {
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: "Select Default MP3 Save Folder",
+    defaultPath: currentOutputDir || undefined,
+  });
+  if (selected && typeof selected === "string") {
+    updateFolderLabels(selected);
+    activeRunDir = selected;
+    await persistSettings();
+    showToast(`Save folder set to ${folderBasename(selected)}`);
+  }
+}
+
+async function handleUpdateEngine() {
+  const btn = $<HTMLButtonElement>("btn-update-engine");
+  btn.disabled = true;
+  btn.textContent = "Updating...";
+  showToast("Updating download engine...");
 
   try {
     const res = await invoke<UpdateResult>("cmd_update_yt_dlp");
-    showToast(res.message);
+    showToast(res.ok ? "Download engine is up to date!" : res.message);
     await refreshEnvStatus();
   } catch (e) {
-    showToast(`Update error: ${e}`);
+    showToast(`Update failed: ${e}`);
   } finally {
-    b1.disabled = false;
-    b2.disabled = false;
-    b1.querySelector("span")!.textContent = "Update yt-dlp";
+    btn.disabled = false;
+    btn.textContent = "Update Engine";
   }
 }
 
 async function init() {
-  // Tab switching
-  document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
+  // Navigation
+  document.querySelectorAll<HTMLButtonElement>(".nav-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $(`tab-${btn.dataset.tab}`).classList.add("active");
+      switchView(btn.dataset.view === "settings" ? "settings" : "download");
     });
   });
+  $("btn-status-pill").addEventListener("click", () => switchView("settings"));
+  $("btn-banner-settings").addEventListener("click", () => {
+    $("cookie-banner").classList.add("hidden");
+    switchView("settings");
+  });
+  $("btn-banner-close").addEventListener("click", () => $("cookie-banner").classList.add("hidden"));
 
-  // Load persisted settings & saved custom cookies
+  // Load settings
   const settings = await invoke<AppSettings>("cmd_load_settings");
-  $<HTMLInputElement>("input-output-dir").value = settings.output_dir;
-  $<HTMLInputElement>("chk-ask-before").checked = settings.ask_before_download;
-  $<HTMLInputElement>("chk-stage-save").checked = settings.stage_then_save;
-  $<HTMLSelectElement>("sel-bitrate").value = settings.bitrate || "320";
-  $<HTMLInputElement>("chk-playlists").checked = settings.allow_playlists;
-  $<HTMLInputElement>("chk-embed-meta").checked = settings.embed_metadata;
-  $<HTMLInputElement>("chk-embed-thumb").checked = settings.embed_thumbnail;
-  $<HTMLInputElement>("chk-fallback").checked = settings.fallback_enabled;
-  $<HTMLSelectElement>("sel-workers").value = String(settings.max_workers || 2);
-  setSelectedCookieMode(settings.cookie_mode || "none");
-  $<HTMLInputElement>("input-cookie-file").value = settings.cookie_file_path || "";
-  $<HTMLSelectElement>("sel-browser").value = settings.cookie_browser || "chrome";
+  updateFolderLabels(settings.output_dir);
   activeRunDir = settings.output_dir;
+  setBitrate(settings.bitrate || "320");
+
+  const saveMode = settings.stage_then_save
+    ? "stage_after"
+    : settings.ask_before_download
+    ? "ask_before"
+    : "direct";
+  $<HTMLSelectElement>("sel-save-mode").value = saveMode;
+
+  $<HTMLInputElement>("chk-fallback").checked = settings.fallback_enabled;
+  $<HTMLInputElement>("chk-embed-meta").checked = settings.embed_metadata;
+  $<HTMLInputElement>("chk-playlists").checked = settings.allow_playlists;
+  $<HTMLSelectElement>("sel-workers").value = String(settings.max_workers || 2);
+  $<HTMLSelectElement>("sel-browser").value = settings.cookie_browser || "chrome";
 
   const savedCookies = await invoke<string>("cmd_read_custom_cookies");
   if (savedCookies) {
     $<HTMLTextAreaElement>("txt-cookies").value = savedCookies;
-    $("lbl-cookie-status").textContent = "Saved custom cookies loaded.";
-    $("lbl-cookie-status").style.color = "#34d399";
   }
+  setSelectedCookieMode(settings.cookie_mode || (savedCookies ? "custom_paste" : "none"));
+  await refreshCookieStatusPill();
 
-  // Persist on setting changes
-  [
-    "input-output-dir",
-    "chk-ask-before",
-    "chk-stage-save",
-    "sel-bitrate",
-    "chk-playlists",
-    "chk-embed-meta",
-    "chk-embed-thumb",
-    "chk-fallback",
-    "sel-workers",
-    "input-cookie-file",
-    "sel-browser",
-  ].forEach((id) => $(id).addEventListener("change", persistSettings));
-  document.querySelectorAll('input[name="cookie-mode"]').forEach((r) =>
-    r.addEventListener("change", persistSettings)
+  // Quality segmented buttons
+  document.querySelectorAll<HTMLButtonElement>("#quality-segmented .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setBitrate(btn.dataset.bitrate || "320");
+      void persistSettings();
+    });
+  });
+
+  // Setting change persistence
+  ["sel-save-mode", "chk-fallback", "chk-embed-meta", "chk-playlists", "sel-workers", "sel-browser"].forEach(
+    (id) =>
+      $(id).addEventListener("change", () => {
+        void persistSettings();
+        void refreshCookieStatusPill();
+      })
   );
 
-  // Header actions
-  $("btn-hdr-update").addEventListener("click", handleUpdateYtDlp);
-  $("btn-diag-update").addEventListener("click", handleUpdateYtDlp);
-  $("btn-open-labs").addEventListener("click", () => openUrl("https://labs.likehukam.com/"));
+  document.querySelectorAll<HTMLInputElement>('input[name="cookie-mode"]').forEach((r) =>
+    r.addEventListener("change", () => {
+      setSelectedCookieMode(r.value);
+      void persistSettings();
+      void refreshCookieStatusPill();
+    })
+  );
 
-  // Bulk URL controls
+  // Links input actions
   $("txt-urls").addEventListener("input", () => void refreshLinkCount());
+
+  $("btn-paste-urls").addEventListener("click", async () => {
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (!clip) {
+        showToast("Clipboard is empty.");
+        return;
+      }
+      const ta = $<HTMLTextAreaElement>("txt-urls");
+      ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + clip.trim();
+      await refreshLinkCount();
+    } catch {
+      showToast("Press Ctrl+V inside the box to paste.");
+    }
+  });
 
   $("btn-import-txt").addEventListener("click", async () => {
     const selected = await open({
       multiple: false,
-      title: "Import Bulk YouTube Links (.txt)",
+      title: "Import YouTube Links (.txt)",
       filters: [{ name: "Text Files", extensions: ["txt"] }],
     });
     if (!selected || typeof selected !== "string") return;
     try {
       const imported = await invoke<ParsedUrls>("cmd_import_txt", { path: selected });
       if (imported.valid.length === 0) {
-        showToast("No valid YouTube links found in selected .txt file.");
+        showToast("No YouTube links found in that file.");
         return;
       }
       const ta = $<HTMLTextAreaElement>("txt-urls");
@@ -481,10 +577,9 @@ async function init() {
       const merged = await invoke<ParsedUrls>("cmd_parse_urls", { rawText: combined });
       ta.value = merged.valid.join("\n");
       await refreshLinkCount();
-      appendLog("info", `Imported ${imported.valid.length} YouTube link(s) from .txt`);
-      showToast(`Imported ${imported.valid.length} YouTube link(s)!`);
+      showToast(`Added ${imported.valid.length} YouTube link${imported.valid.length === 1 ? "" : "s"}!`);
     } catch (e) {
-      showToast(`Import failed: ${e}`);
+      showToast(`Could not read file: ${e}`);
     }
   });
 
@@ -492,10 +587,7 @@ async function init() {
     const parsed = await invoke<ParsedUrls>("cmd_parse_urls", {
       rawText: $<HTMLTextAreaElement>("txt-urls").value,
     });
-    if (parsed.valid.length === 0) {
-      showToast("No valid YouTube links to export.");
-      return;
-    }
+    if (parsed.valid.length === 0) return;
     const target = await save({
       title: "Export YouTube Links (.txt)",
       defaultPath: "youtube_links.txt",
@@ -503,19 +595,7 @@ async function init() {
     });
     if (!target) return;
     await invoke("cmd_export_txt", { path: target, urls: parsed.valid });
-    showToast(`Exported ${parsed.valid.length} link(s) to .txt`);
-  });
-
-  $("btn-paste-urls").addEventListener("click", async () => {
-    try {
-      const clip = await navigator.clipboard.readText();
-      if (!clip) return;
-      const ta = $<HTMLTextAreaElement>("txt-urls");
-      ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + clip.trim();
-      await refreshLinkCount();
-    } catch {
-      showToast("Use Ctrl+V to paste links into the box.");
-    }
+    showToast(`Exported ${parsed.valid.length} links.`);
   });
 
   $("btn-clear-urls").addEventListener("click", async () => {
@@ -523,23 +603,11 @@ async function init() {
     await refreshLinkCount();
   });
 
-  // Folder controls
-  $("btn-browse-dir").addEventListener("click", async () => {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: "Select MP3 Save Folder",
-      defaultPath: $<HTMLInputElement>("input-output-dir").value || undefined,
-    });
-    if (selected && typeof selected === "string") {
-      $<HTMLInputElement>("input-output-dir").value = selected;
-      activeRunDir = selected;
-      await persistSettings();
-    }
-  });
-
+  // Folder buttons
+  $("btn-browse-dir").addEventListener("click", () => void handleBrowseFolder());
+  $("btn-settings-folder").addEventListener("click", () => void handleBrowseFolder());
   $("btn-open-dir").addEventListener("click", async () => {
-    const dir = activeRunDir || $<HTMLInputElement>("input-output-dir").value;
+    const dir = activeRunDir || currentOutputDir;
     if (dir) {
       try {
         await openPath(dir);
@@ -549,7 +617,7 @@ async function init() {
     }
   });
 
-  // Download actions
+  // Primary download actions
   $("btn-start").addEventListener("click", () => void startBatch());
   $("btn-stop").addEventListener("click", () => void invoke("cmd_stop_batch"));
   $("btn-retry").addEventListener("click", () => {
@@ -561,26 +629,11 @@ async function init() {
   $("btn-save-all").addEventListener("click", () => void handleSaveAllToFolder(false));
   $("btn-save-zip").addEventListener("click", () => void handleSaveAllAsZip());
 
-  // Cookies controls
-  $("btn-browse-cookie").addEventListener("click", async () => {
-    const selected = await open({
-      multiple: false,
-      title: "Select Netscape cookies.txt File",
-      filters: [{ name: "Text Files", extensions: ["txt"] }],
-    });
-    if (selected && typeof selected === "string") {
-      $<HTMLInputElement>("input-cookie-file").value = selected;
-      setSelectedCookieMode("custom_file");
-      await persistSettings();
-      $("lbl-cookie-status").textContent = `Selected file: ${selected}`;
-      $("lbl-cookie-status").style.color = "#34d399";
-    }
-  });
-
+  // Cookies buttons
   $("btn-load-cookie-box").addEventListener("click", async () => {
     const selected = await open({
       multiple: false,
-      title: "Load cookies.txt into Editor",
+      title: "Select cookies.txt File",
       filters: [{ name: "Text Files", extensions: ["txt"] }],
     });
     if (!selected || typeof selected !== "string") return;
@@ -588,25 +641,28 @@ async function init() {
       const content = await invoke<string>("cmd_read_text_file", { path: selected });
       $<HTMLTextAreaElement>("txt-cookies").value = content;
       const res = await invoke<CookieValidationResult>("cmd_save_custom_cookies", { rawText: content });
-      $("lbl-cookie-status").textContent = res.message;
-      $("lbl-cookie-status").style.color = res.ok ? "#34d399" : "#f87171";
+      $("lbl-cookie-feedback").textContent = res.message;
       if (res.ok) {
         setSelectedCookieMode("custom_paste");
         await persistSettings();
+        await refreshCookieStatusPill();
+        showToast(res.message);
+      } else {
+        showToast(res.message);
       }
     } catch (e) {
-      showToast(`Failed to load cookies: ${e}`);
+      showToast(`Failed to read cookies file: ${e}`);
     }
   });
 
   $("btn-save-cookies").addEventListener("click", async () => {
     const raw = $<HTMLTextAreaElement>("txt-cookies").value;
     const res = await invoke<CookieValidationResult>("cmd_save_custom_cookies", { rawText: raw });
-    $("lbl-cookie-status").textContent = res.message;
-    $("lbl-cookie-status").style.color = res.ok ? "#34d399" : "#f87171";
+    $("lbl-cookie-feedback").textContent = res.message;
     if (res.ok) {
       setSelectedCookieMode("custom_paste");
       await persistSettings();
+      await refreshCookieStatusPill();
       showToast(res.message);
     } else {
       showToast(res.message);
@@ -620,38 +676,42 @@ async function init() {
       setSelectedCookieMode("none");
       await persistSettings();
     }
-    $("lbl-cookie-status").textContent = "Custom cookies cleared.";
-    $("lbl-cookie-status").style.color = "#94a3b8";
+    await refreshCookieStatusPill();
+    $("lbl-cookie-feedback").textContent = "Saved cookies cleared.";
+    showToast("Saved cookies cleared.");
   });
 
-  // Diagnostics & Log controls
-  $("btn-diag-setup").addEventListener("click", async () => {
-    showToast("Verifying yt-dlp and FFmpeg...");
+  // Engine & Log buttons
+  $("btn-update-engine").addEventListener("click", () => void handleUpdateEngine());
+  $("btn-verify-engine").addEventListener("click", async () => {
+    showToast("Verifying download engine...");
     try {
       await invoke("cmd_setup_engines");
       await refreshEnvStatus();
-      showToast("yt-dlp and FFmpeg verified!");
+      showToast("Engine verified and ready!");
     } catch (e) {
       showToast(`Setup error: ${e}`);
     }
   });
-
+  $("btn-open-labs").addEventListener("click", () => openUrl("https://labs.likehukam.com/"));
   $("btn-copy-logs").addEventListener("click", async () => {
     await navigator.clipboard.writeText($("log-console").innerText);
-    showToast("Activity log copied.");
+    showToast("Technical log copied.");
   });
-
   $("btn-clear-logs").addEventListener("click", () => {
     $("log-console").innerHTML = "";
   });
 
-  // Backend event listeners
+  // Live backend events
   await listen<LogEvent>("app-log", (e) => {
     appendLog(e.payload.level, e.payload.message, e.payload.timestamp);
   });
 
   await listen<DownloadItemUpdate>("download-item-update", (e) => {
     queueState.set(e.payload.index, e.payload);
+    if (e.payload.cookie_warning) {
+      $("cookie-banner").classList.remove("hidden");
+    }
     renderQueue();
   });
 
@@ -663,7 +723,7 @@ async function init() {
     downloadedFiles = files;
 
     if (fatal_error) {
-      showToast(`Engine error: ${fatal_error}`);
+      showToast(`Setup issue: ${fatal_error}`);
       return;
     }
 
@@ -671,28 +731,29 @@ async function init() {
       (r) => r.status === "failed" || r.status === "cancelled"
     ).length;
 
-    $<HTMLButtonElement>("btn-retry").disabled = failedCount === 0;
-    $<HTMLButtonElement>("btn-save-all").disabled = files.length === 0;
-    $<HTMLButtonElement>("btn-save-zip").disabled = files.length === 0;
+    const showPost = files.length > 0 || failedCount > 0;
+    $("post-actions").classList.toggle("hidden", !showPost);
+    $("btn-retry").classList.toggle("hidden", failedCount === 0);
+    $("btn-save-all").classList.toggle("hidden", files.length === 0);
+    $("btn-save-zip").classList.toggle("hidden", files.length === 0);
 
+    renderQueue();
     await refreshEnvStatus();
 
     if (cancelled) {
-      showToast(`Stopped. ${files.length} MP3 file(s) completed.`);
+      showToast(`Stopped. ${files.length} MP3${files.length === 1 ? "" : "s"} completed.`);
       return;
     }
 
     if (staged && files.length > 0) {
-      showToast(`${files.length} MP3(s) ready! Choose where to save them.`);
+      showToast(`${files.length} MP3${files.length === 1 ? "" : "s"} ready! Pick where to save.`);
       await handleSaveAllToFolder(true);
     } else if (files.length > 0) {
-      showToast(`Completed! ${files.length} MP3 file(s) saved.`);
+      showToast(`Finished! ${files.length} MP3${files.length === 1 ? "" : "s"} saved.`);
     }
   });
 
-  // Startup version check
   await refreshEnvStatus();
-  appendLog("info", "Hukam YT MP3 Downloader Pro v2.0.0 (Rust + Tauri) initialized.");
 }
 
 window.addEventListener("DOMContentLoaded", () => {
