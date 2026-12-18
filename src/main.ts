@@ -759,3 +759,124 @@ async function init() {
 window.addEventListener("DOMContentLoaded", () => {
   void init();
 });
+
+// Mandatory Supabase Email OTP Auth Gate
+const SUPABASE_URL = "https://qpmmuyvmpvicqmfimpnj.supabase.co";
+const SUPABASE_KEY = "sb_publishable_mOk1uXwcU0te1876Ayjl8g_8YG4o88_";
+const FN_BASE = `${SUPABASE_URL}/functions/v1`;
+
+const authGate = document.getElementById("auth-gate");
+const gateStepEmail = document.getElementById("gate-step-email");
+const gateStepCode = document.getElementById("gate-step-code");
+const gateEmail = document.getElementById("gate-email") as HTMLInputElement | null;
+const gateCode = document.getElementById("gate-code") as HTMLInputElement | null;
+const gateSendBtn = document.getElementById("gate-send-btn") as HTMLButtonElement | null;
+const gateVerifyBtn = document.getElementById("gate-verify-btn") as HTMLButtonElement | null;
+const gateBackBtn = document.getElementById("gate-back-btn") as HTMLButtonElement | null;
+const gateMsg = document.getElementById("gate-msg");
+const gateSentTo = document.getElementById("gate-sent-to");
+
+function getDeviceId(): string {
+  let id = localStorage.getItem("hukam_device_id");
+  if (!id) {
+    id = `win-${crypto.randomUUID()}`;
+    localStorage.setItem("hukam_device_id", id);
+  }
+  return id;
+}
+
+async function verifyStoredSession(): Promise<boolean> {
+  const raw = localStorage.getItem("hukam_mp3_session");
+  if (!raw) return false;
+  try {
+    const s = JSON.parse(raw);
+    if (!s?.access_token || !s?.user?.id) return false;
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/profiles?id=eq.${s.user.id}&select=id,email,plan,is_active`,
+      {
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${s.access_token}`,
+        },
+      }
+    );
+    if (!res.ok) return false;
+    const rows = await res.json();
+    if (!Array.isArray(rows) || rows.length === 0 || rows[0].is_active === false) {
+      localStorage.removeItem("hukam_mp3_session");
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+(async () => {
+  const ok = await verifyStoredSession();
+  if (ok && authGate) {
+    authGate.style.display = "none";
+  }
+})();
+
+gateBackBtn?.addEventListener("click", () => {
+  if (gateStepCode) gateStepCode.style.display = "none";
+  if (gateStepEmail) gateStepEmail.style.display = "block";
+  if (gateMsg) gateMsg.textContent = "";
+});
+
+gateSendBtn?.addEventListener("click", async () => {
+  const email = (gateEmail?.value || "").trim();
+  if (gateMsg) gateMsg.textContent = "";
+  if (gateSendBtn) {
+    gateSendBtn.disabled = true;
+    gateSendBtn.textContent = "Sending...";
+  }
+  try {
+    const res = await fetch(`${FN_BASE}/send-otp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to send code");
+    if (gateSentTo) gateSentTo.textContent = `Code sent to ${email}`;
+    if (gateStepEmail) gateStepEmail.style.display = "none";
+    if (gateStepCode) gateStepCode.style.display = "block";
+  } catch (err: any) {
+    if (gateMsg) gateMsg.textContent = err?.message || "Could not send code.";
+  } finally {
+    if (gateSendBtn) {
+      gateSendBtn.disabled = false;
+      gateSendBtn.textContent = "Send 6-Digit Code";
+    }
+  }
+});
+
+gateVerifyBtn?.addEventListener("click", async () => {
+  const email = (gateEmail?.value || "").trim();
+  const code = (gateCode?.value || "").trim();
+  if (gateMsg) gateMsg.textContent = "";
+  if (gateVerifyBtn) {
+    gateVerifyBtn.disabled = true;
+    gateVerifyBtn.textContent = "Verifying...";
+  }
+  try {
+    const res = await fetch(`${FN_BASE}/verify-otp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, code, device_id: getDeviceId() }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Invalid code");
+    localStorage.setItem("hukam_mp3_session", JSON.stringify(data));
+    if (authGate) authGate.style.display = "none";
+  } catch (err: any) {
+    if (gateMsg) gateMsg.textContent = err?.message || "Verification failed.";
+  } finally {
+    if (gateVerifyBtn) {
+      gateVerifyBtn.disabled = false;
+      gateVerifyBtn.textContent = "Verify & Unlock";
+    }
+  }
+});

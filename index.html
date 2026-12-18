@@ -7,6 +7,38 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
+    <!-- Mandatory Supabase Email OTP Login Gate -->
+    <div id="auth-gate" style="position:fixed;inset:0;z-index:9999;background:#f8fafc;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Inter,Segoe UI,system-ui,sans-serif;">
+      <div style="width:100%;max-width:400px;background:#ffffff;border:1px solid #e2e8f0;border-radius:18px;padding:28px;box-shadow:0 20px 40px rgba(15,23,42,0.08);">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
+          <div style="width:36px;height:36px;border-radius:10px;background:#111318;color:#ffffff;display:grid;place-items:center;font-weight:700;">H</div>
+          <div>
+            <div style="font-size:16px;font-weight:700;color:#0f172a;">Hukam MP3</div>
+            <div style="font-size:12px;color:#64748b;">Sign in to unlock desktop app</div>
+          </div>
+        </div>
+        <p style="margin:0 0 16px;font-size:13px;color:#475569;line-height:1.5;">Enter your email to receive a 6-digit verification code from <strong>noreply@likehukam.com</strong>.</p>
+
+        <div id="gate-step-email">
+          <input id="gate-email" type="email" placeholder="you@example.com" style="width:100%;padding:11px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:14px;margin-bottom:10px;box-sizing:border-box;" />
+          <button type="button" id="gate-send-btn" style="width:100%;padding:11px;border:0;border-radius:10px;background:#1f2de6;color:#ffffff;font-weight:600;font-size:14px;cursor:pointer;">Send 6-Digit Code</button>
+        </div>
+
+        <div id="gate-step-code" style="display:none;">
+          <p id="gate-sent-to" style="margin:0 0 8px;font-size:12.5px;color:#0f172a;"></p>
+          <input id="gate-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" style="width:100%;padding:11px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:18px;letter-spacing:6px;text-align:center;font-family:monospace;margin-bottom:10px;box-sizing:border-box;" />
+          <button type="button" id="gate-verify-btn" style="width:100%;padding:11px;border:0;border-radius:10px;background:#111318;color:#ffffff;font-weight:600;font-size:14px;cursor:pointer;">Verify &amp; Unlock</button>
+          <button type="button" id="gate-back-btn" style="width:100%;margin-top:8px;padding:6px;border:0;background:none;color:#64748b;font-size:12.5px;cursor:pointer;">Change email</button>
+        </div>
+
+        <p id="gate-msg" style="margin:10px 0 0;font-size:12.5px;color:#e11d48;min-height:18px;"></p>
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;font-size:12px;color:#64748b;display:flex;justify-content:space-between;">
+          <span>hello@likehukam.com</span>
+          <span>WhatsApp: +92 342 6807645</span>
+        </div>
+      </div>
+    </div>
+
     <div id="app">
       <!-- Clean Consumer Top Bar -->
       <header class="topbar">
