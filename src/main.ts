@@ -775,6 +775,26 @@ const gateVerifyBtn = document.getElementById("gate-verify-btn") as HTMLButtonEl
 const gateBackBtn = document.getElementById("gate-back-btn") as HTMLButtonElement | null;
 const gateMsg = document.getElementById("gate-msg");
 const gateSentTo = document.getElementById("gate-sent-to");
+const accountChip = document.getElementById("btn-account-chip") as HTMLButtonElement | null;
+const accountEmailEl = document.getElementById("hdr-account-email");
+
+function showAccountInTopbar(email: string) {
+  if (accountChip && accountEmailEl) {
+    accountEmailEl.textContent = `${email.split("@")[0]} · Sign Out`;
+    accountChip.title = `Signed in as ${email} — Click to Sign Out`;
+    accountChip.style.display = "inline-flex";
+  }
+}
+
+accountChip?.addEventListener("click", () => {
+  localStorage.removeItem("hukam_mp3_session");
+  if (accountChip) accountChip.style.display = "none";
+  if (gateStepCode) gateStepCode.style.display = "none";
+  if (gateStepEmail) gateStepEmail.style.display = "block";
+  if (gateCode) gateCode.value = "";
+  if (gateMsg) gateMsg.textContent = "Signed out. Enter your email to sign in again.";
+  if (authGate) authGate.style.display = "flex";
+});
 
 function getDeviceId(): string {
   let id = localStorage.getItem("hukam_device_id");
@@ -785,27 +805,45 @@ function getDeviceId(): string {
   return id;
 }
 
+async function fetchProfile(userId: string, token: string) {
+  return fetch(
+    `${SUPABASE_URL}/rest/v1/profiles?id=eq.${userId}&select=id,email,plan,is_active`,
+    {
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${token}`,
+      },
+    }
+  );
+}
+
 async function verifyStoredSession(): Promise<boolean> {
   const raw = localStorage.getItem("hukam_mp3_session");
   if (!raw) return false;
   try {
-    const s = JSON.parse(raw);
+    let s = JSON.parse(raw);
     if (!s?.access_token || !s?.user?.id) return false;
-    const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/profiles?id=eq.${s.user.id}&select=id,email,plan,is_active`,
-      {
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${s.access_token}`,
-        },
+    let res = await fetchProfile(s.user.id, s.access_token);
+    if (res.status === 401 && s.refresh_token) {
+      const refRes = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: "POST",
+        headers: { apikey: SUPABASE_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: s.refresh_token }),
+      });
+      if (refRes.ok) {
+        const refreshed = await refRes.json();
+        s = { ...s, access_token: refreshed.access_token, refresh_token: refreshed.refresh_token };
+        localStorage.setItem("hukam_mp3_session", JSON.stringify(s));
+        res = await fetchProfile(s.user.id, s.access_token);
       }
-    );
+    }
     if (!res.ok) return false;
     const rows = await res.json();
     if (!Array.isArray(rows) || rows.length === 0 || rows[0].is_active === false) {
       localStorage.removeItem("hukam_mp3_session");
       return false;
     }
+    showAccountInTopbar(rows[0].email || s.user.email || "Account");
     return true;
   } catch {
     return false;
@@ -870,6 +908,7 @@ gateVerifyBtn?.addEventListener("click", async () => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Invalid code");
     localStorage.setItem("hukam_mp3_session", JSON.stringify(data));
+    showAccountInTopbar(data?.user?.email || email);
     if (authGate) authGate.style.display = "none";
   } catch (err: any) {
     if (gateMsg) gateMsg.textContent = err?.message || "Verification failed.";

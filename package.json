@@ -1,6 +1,6 @@
 {
   "name": "hukam-yt-mp3-downloader",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Hukam YT MP3 Downloader Pro — Ultra-fast Rust + Tauri v2 YouTube to MP3 desktop app with multi-client fallback, custom cookies, and yt-dlp auto-updater.",
   "private": true,
   "type": "module",
