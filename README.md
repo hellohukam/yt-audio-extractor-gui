@@ -1,90 +1,66 @@
-# Hukam YT MP3 Downloader Pro
+# Hukam YT MP3 Downloader Pro v2.0.0
 
-[![GitHub Release](https://img.shields.io/github/v/release/hellohukam/Hukam-YT-MP3-Downloader?color=27ae60&logo=github)](https://github.com/hellohukam/Hukam-YT-MP3-Downloader/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-blue.svg)](https://github.com/hellohukam/Hukam-YT-MP3-Downloader/releases)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/hellohukam/yt-audio-extractor-gui?color=10b981&logo=github)](https://github.com/hellohukam/yt-audio-extractor-gui/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-6366f1.svg)](https://github.com/hellohukam/yt-audio-extractor-gui/releases)
+[![License](https://img.shields.io/badge/license-MIT-10b981.svg)](LICENSE)
 
-A robust, high-performance standalone Windows desktop application for downloading audio from YouTube and automatically converting it to pristine 320kbps MP3 format.
+A resilient, modern Windows desktop application powered by `yt-dlp` and FFmpeg to download single or bulk YouTube links as high-bitrate MP3 files — featuring automatic multi-client fallback (`PC/Web → Android VR/TV → iOS/Safari → Android/MWeb → TV/Embedded`), custom cookies editor, `.txt` bulk import/export, and flexible pre- or post-download save workflows.
 
----
-
-## Key Features
-
-- **High-Quality Audio Extraction**: Extracts and encodes audio streams directly to 320kbps CBR MP3.
-- **Flexible Cookie & Session Support**: Supports direct download (no cookies needed by default), exported `cookies.txt` files, and optional browser cookies (Chrome, Edge, Firefox, Brave) with automatic direct fallback if cookies fail or browsers are locked.
-- **Intelligent Bot & Lock Resilience**: Gracefully handles locked browser cookie databases or cookie session challenges without halting the download queue.
-- **Batch Processing**: Download single tracks or multiple URLs in a single queue.
-- **Thread-Safe Modern GUI**: Built with a sleek dark-themed interface, featuring real-time progress indicators, logging console, and emergency STOP control.
-- **Standalone Portable Executable**: Zero setup needed — runs immediately on Windows without requiring a Python runtime.
+Built by **[Hukam Labs](https://labs.likehukam.com/)**.
 
 ---
 
-## Quick Start (Pre-built Binary)
+## Direct Download (Windows x64)
 
-1. Download the latest `HukamYTDownloader.exe` from the [Releases](https://github.com/hellohukam/Hukam-YT-MP3-Downloader/releases) tab.
-2. Ensure `ffmpeg` is available on your system `PATH` (required for MP3 extraction).
-3. Launch `HukamYTDownloader.exe`.
-4. Paste YouTube video or playlist URLs into the text area (one URL per line).
-5. Choose your target output directory.
-6. Click **START DOWNLOAD**.
+- **Portable Executable (No Install):** [Download `HukamYTMP3Downloader.exe`](https://github.com/hellohukam/yt-audio-extractor-gui/releases/download/v2.0.0/HukamYTMP3Downloader.exe)
+- **Windows Setup Installer:** [Download `HukamYTMP3Downloader-Setup-v2.0.0.exe`](https://github.com/hellohukam/yt-audio-extractor-gui/releases/download/v2.0.0/HukamYTMP3Downloader-Setup-v2.0.0.exe)
+
+> **Zero-Setup FFmpeg:** If FFmpeg is not already installed on your PC, the app automatically downloads a portable FFmpeg engine on first run — no manual PATH setup required.
+
+---
+
+## Key Features (v2.0.0)
+
+- **Bulk YouTube Links & `.txt` Import/Export**: Paste dozens of YouTube links (videos, Shorts, Music, playlists) or import a `.txt` list with automatic deduplication and comment/invalid-line filtering.
+- **Multi-Backend Automatic Fallback**: Never get stuck on YouTube client errors. If the PC/Web client fails, the engine automatically falls back through:
+  1. `PC / Web` (default)
+  2. `Android VR / TV`
+  3. `iOS / Safari`
+  4. `Android / Mobile Web`
+  5. `TV / Embedded` (relaxed format selector)
+- **Dedicated Custom Cookies Manager**:
+  - **None (Auto)** — works out of the box for public videos
+  - **Custom Cookies (Paste)** — paste raw Netscape cookies directly inside the app with built-in format validation
+  - **Custom `cookies.txt` File** — browse and load any exported cookie file
+  - **Browser Cookies** — Chrome, Edge, Firefox, Brave, Opera (with automatic fallback if the browser SQLite DB is locked on Windows)
+- **Flexible Save Workflow (Before or After Download)**:
+  - Pick your output folder upfront, OR enable **"Ask where to save before starting"**
+  - Enable **"Download first, then ask where to save all MP3s"** to stage a batch and save/move all finished MP3s to a chosen folder once complete
+  - One-click **"Save All MP3s To..."** and **"Save All as ZIP"** after any batch
+- **High-Fidelity MP3 Output**: Select `320`, `256`, `192`, or `128 kbps`, with optional ID3 metadata and cover art embedding (auto-recovers if a thumbnail fails to embed).
+- **Live Queue & One-Click Retry Failed**: Per-track progress cards showing title, active backend client, status badge, and instant **Retry Failed** for partial batches.
 
 ---
 
 ## Running from Source
 
-### Prerequisites
-- Python 3.10+
-- FFmpeg installed and added to PATH
-
-### Installation
-
 ```bash
-# Clone the repository
-git clone https://github.com/hellohukam/Hukam-YT-MP3-Downloader.git
-cd Hukam-YT-MP3-Downloader
-
-# Install dependencies
+git clone https://github.com/hellohukam/yt-audio-extractor-gui.git
+cd yt-audio-extractor-gui
 pip install -r requirements.txt
-```
-
-### Run GUI
-```bash
 python src/main.py
 ```
 
----
-
-## Building Standalone Executable
-
-Compile the application into a single portable `.exe` using PyInstaller:
+## Building from Source
 
 ```bash
-pyinstaller HukamYTDownloader.spec
+pyinstaller --clean --noconfirm HukamYTDownloader.spec
 ```
 
-The resulting executable will be generated in the `dist/` directory.
-
----
-
-## Changelog
-
-### v1.1.0 (Latest)
-- **Bug Fix**: Resolved `Could not copy Chrome cookie database` error when Chrome is active or locked on Windows.
-- **Configurable Cookies**: Added flexible cookie options: Direct download without cookies (default/recommended), local or custom `cookies.txt` files, and multiple browsers (Chrome, Edge, Firefox, Brave, Opera).
-- **Auto-Fallback Engine**: Automatically detects cookie database locks or YouTube session issues and seamlessly retries downloads directly without cookies, preventing queue termination.
-- **Extractor Optimization**: Improved audio stream selection for high-fidelity audio extraction (Opus to 320kbps MP3) without JS challenge errors.
-
----
-
-## Technical Stack
-
-- **GUI Framework**: Tkinter / TTK
-- **Download Engine**: `yt-dlp`
-- **Audio Processing**: FFmpeg
-- **Compiler**: PyInstaller
+The standalone executable will be generated at `dist/HukamYTMP3Downloader.exe`.
 
 ---
 
 ## License & Author
 
-Developed and maintained by [hellohukam](https://github.com/hellohukam). Released under the MIT License.
+Developed and maintained by **Waleed Ahmad ("Hukam")** — [Hukam Labs](https://labs.likehukam.com/) (`hellohukam`). Released under the MIT License.
