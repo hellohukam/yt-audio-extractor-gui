@@ -28,17 +28,24 @@ pub struct FallbackStrategy {
 
 pub const FALLBACK_STRATEGIES: &[FallbackStrategy] = &[
     FallbackStrategy {
-        label: "Desktop (Cookies)",
-        player_client: Some("tv,web"),
-        use_cookies: true,
+        label: "Desktop (Standard)",
+        player_client: None,
+        use_cookies: false,
         use_ejs_remote: true,
         format_selector: "bestaudio/best",
     },
     FallbackStrategy {
-        label: "Desktop (Standard)",
-        player_client: None,
+        label: "Android VR",
+        player_client: Some("android_vr"),
         use_cookies: false,
         use_ejs_remote: false,
+        format_selector: "bestaudio/best",
+    },
+    FallbackStrategy {
+        label: "Desktop (Cookies)",
+        player_client: Some("web,mweb"),
+        use_cookies: true,
+        use_ejs_remote: true,
         format_selector: "bestaudio/best",
     },
     FallbackStrategy {
@@ -59,13 +66,6 @@ pub const FALLBACK_STRATEGIES: &[FallbackStrategy] = &[
         label: "Android Fallback",
         player_client: Some("android,mweb"),
         use_cookies: false,
-        use_ejs_remote: false,
-        format_selector: "bestaudio/best",
-    },
-    FallbackStrategy {
-        label: "Mobile Web",
-        player_client: Some("mweb,web_embedded"),
-        use_cookies: true,
         use_ejs_remote: false,
         format_selector: "bestaudio[ext=m4a]/bestaudio/best",
     },
@@ -239,21 +239,21 @@ where
     let has_cookies = !matches!(cookie_src, CookieSource::None);
 
     // Build ordered strategy list:
-    // - If user has cookies configured, try cookie strategy first, then cookieless fallbacks (Desktop -> Android VR -> iOS -> Android)
-    // - If user has NO cookies configured, skip cookie-only strategy #0 and start directly with fast Desktop Standard -> Android VR -> iOS -> Android
+    // Try fast cookieless Desktop (with EJS) & Android VR first so SABR-flagged accounts never break public videos,
+    // then automatically use user's cookies (for age-restricted / private / bot-checked videos), then iOS/Android fallbacks.
     let mut active_strategies: Vec<&FallbackStrategy> = if settings.fallback_enabled {
         FALLBACK_STRATEGIES
             .iter()
             .filter(|s| has_cookies || !s.use_cookies)
             .collect()
     } else if has_cookies {
-        vec![&FALLBACK_STRATEGIES[0]]
+        vec![&FALLBACK_STRATEGIES[2]]
     } else {
-        vec![&FALLBACK_STRATEGIES[1]]
+        vec![&FALLBACK_STRATEGIES[0]]
     };
 
     if active_strategies.is_empty() {
-        active_strategies.push(&FALLBACK_STRATEGIES[1]);
+        active_strategies.push(&FALLBACK_STRATEGIES[0]);
     }
 
     let mut browser_cookies_broken = false;
@@ -542,8 +542,25 @@ where
 
     args.push(url.to_string());
 
+    // Snapshot existing MP3 files so Unicode/codepage quirks can never hide a newly saved MP3
+    let before_mp3s: HashSet<PathBuf> = fs::read_dir(target_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("mp3"))
+                .unwrap_or(false)
+        })
+        .collect();
+
     let mut cmd = Command::new(yt_dlp_path);
     cmd.args(&args)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
@@ -699,6 +716,23 @@ where
         } else {
             format!("yt-dlp exited with code {:?}", status.code())
         });
+    }
+
+    if saved_files.is_empty() {
+        if let Ok(entries) = fs::read_dir(target_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("mp3"))
+                        .unwrap_or(false)
+                    && !before_mp3s.contains(&p)
+                {
+                    saved_files.push(p.to_string_lossy().to_string());
+                }
+            }
+        }
     }
 
     if saved_files.is_empty() {

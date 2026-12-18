@@ -331,46 +331,61 @@ mod tests {
 
         let settings = AppSettings {
             output_dir: stage.to_string_lossy().to_string(),
-            bitrate: "192".to_string(),
+            bitrate: "320".to_string(),
             embed_metadata: true,
             embed_thumbnail: true,
             fallback_enabled: true,
-            cookie_mode: "none".to_string(),
+            cookie_mode: "custom_paste".to_string(),
             ..Default::default()
         };
 
-        let saw_progress_flag = Arc::new(AtomicBool::new(false));
-        let sp_clone = saw_progress_flag.clone();
+        let test_urls = [
+            "https://www.youtube.com/watch?v=izSUAe1vbSA&list=RDizSUAe1vbSA&start_radio=1",
+            "https://www.youtube.com/watch?v=05gfsFAZpnM&list=RD05gfsFAZpnM&start_radio=1",
+        ];
 
-        let res = download_single_url(
-            0,
-            "https://www.youtube.com/watch?v=jNQXAC9IVRw".to_string(),
-            stage.clone(),
-            settings,
-            yt,
-            ff,
-            Arc::new(AtomicBool::new(false)),
-            |lvl, msg| println!("[{lvl}] {msg}"),
-            move |upd| {
-                if upd.progress > 0.0 && upd.progress < 100.0 {
-                    sp_clone.store(true, Ordering::Relaxed);
-                }
-            },
-        )
-        .await;
+        let mut all_mp3s = Vec::new();
+        for (idx, url) in test_urls.iter().enumerate() {
+            let saw_progress_flag = Arc::new(AtomicBool::new(false));
+            let sp_clone = saw_progress_flag.clone();
 
-        let saw_progress = saw_progress_flag.load(Ordering::Relaxed);
-        assert!(saw_progress, "Expected live intermediate progress updates between 0% and 100%!");
-        assert_eq!(res.status, "done", "Download failed: {}", res.error);
-        assert!(!res.output_paths.is_empty());
-        assert!(Path::new(&res.output_paths[0]).is_file());
+            let res = download_single_url(
+                idx,
+                (*url).to_string(),
+                stage.clone(),
+                settings.clone(),
+                yt.clone(),
+                ff.clone(),
+                Arc::new(AtomicBool::new(false)),
+                |lvl, msg| println!("[{lvl}] {msg}"),
+                move |upd| {
+                    if upd.progress > 0.0 && upd.progress < 100.0 {
+                        sp_clone.store(true, Ordering::Relaxed);
+                    }
+                },
+            )
+            .await;
 
-        let exp = export_mp3_files(&res.output_paths, &saved.to_string_lossy(), false)
+            assert!(
+                saw_progress_flag.load(Ordering::Relaxed),
+                "Expected live progress updates for {url}"
+            );
+            assert_eq!(res.status, "done", "Download failed for {url}: {}", res.error);
+            assert!(!res.output_paths.is_empty(), "No MP3 produced for {url}");
+            let mp3_path = Path::new(&res.output_paths[0]);
+            assert!(mp3_path.is_file(), "Missing MP3 file: {}", res.output_paths[0]);
+            let sz = std::fs::metadata(mp3_path).map(|m| m.len()).unwrap_or(0);
+            println!("[VERIFIED MP3 #{}] {} ({} bytes)", idx + 1, res.output_paths[0], sz);
+            assert!(sz > 100_000, "MP3 too small: {sz} bytes");
+            all_mp3s.push(res.output_paths[0].clone());
+        }
+
+        let exp = export_mp3_files(&all_mp3s, &saved.to_string_lossy(), false)
             .expect("export folder");
-        assert_eq!(exp.count, 1);
+        assert_eq!(exp.count, 2);
 
         let zcnt = export_mp3_zip(&exp.files, &zip_path.to_string_lossy()).expect("export zip");
-        assert_eq!(zcnt, 1);
+        assert_eq!(zcnt, 2);
         assert!(zip_path.is_file());
 
         let _ = std::fs::remove_dir_all(&tmp);
