@@ -1,8 +1,7 @@
-build/
+node_modules/
 dist/
 releases/
-__pycache__/
-*.spec
+src-tauri/target/
 output/
 cookies.txt
 *cookie*.txt
